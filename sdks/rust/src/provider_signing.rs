@@ -28,6 +28,16 @@ use tokio_util::sync::CancellationToken;
 pub(crate) const HIPPIUS_DEFAULT_BASE_URL: &str = "https://api.hippius.com";
 const DEFAULT_EXPIRES_IN: Duration = Duration::from_secs(3600);
 
+/// Default lifetime of a transfer's signed URLs: one hour plus the delivered bytes (source bytes
+/// × destinations) at 100 MB/s, at most seven days.
+pub fn signed_url_lifetime(delivered_bytes: u64) -> Duration {
+    Duration::from_secs(
+        3_600u64
+            .saturating_add(delivered_bytes.div_ceil(100_000_000))
+            .min(604_800),
+    )
+}
+
 /// Shared options for provider signing helpers.
 #[derive(Debug, Clone)]
 pub struct ProviderSigningOptions {

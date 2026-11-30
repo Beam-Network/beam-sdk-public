@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -139,6 +140,27 @@ class HuggingFaceProviderSource(BaseModel):
     endpoint: str = "https://huggingface.co"
 
 
+class BoxProviderSource(BaseModel):
+    """SDK-only Box source: one Box file, read at the version current when it is prepared.
+
+    The access token stays local: the SDK resolves the file to Box's pre-authorised download
+    URL and sends only that URL to BeamCore. It resolves every download URL, re-signs
+    included, and the SDK never refreshes it. ``box_folder_sources`` expands a folder into one
+    source per file. A Box destination is a :class:`BoxProviderDestination`.
+    """
+
+    storage_location: str | None = Field(default=None, max_length=64)
+
+    provider: Literal["box"] = "box"
+    source_id: str | None = None
+    file_id: str = Field(pattern=r"^[0-9]+$")
+    token: SecretStr
+    #: Object name at the destination, relative to the destination key. Defaults to the Box
+    #: file name; ``box_folder_sources`` sets it to the file's path inside the folder.
+    path: str | None = None
+    api_base_url: str = "https://api.box.com/2.0"
+
+
 class S3ProviderDestination(BaseModel):
     """SDK-only S3 destination configuration."""
 
@@ -232,6 +254,76 @@ class HuggingFaceProviderDestination(BaseModel):
     allow_source_rehash: bool = False
 
 
+def _box_file_name_problem(name: str) -> str | None:
+    """Why Box would refuse a file name, or ``None`` when it would accept it.
+
+    Box refuses slashes, surrounding spaces, ``.``, ``..`` and names above 255 characters.
+    """
+    if (
+        not name
+        or name != name.strip()
+        or len(name) > 255
+        or "/" in name
+        or "\\" in name
+        or name in {".", ".."}
+    ):
+        return f'"{name}" is not a valid Box file name'
+    return None
+
+
+class BoxProviderDestination(BaseModel):
+    """SDK-only Box destination: a folder written through Box upload sessions.
+
+    The SDK places each file, opens its upload session and mints file-scoped upload tokens
+    for the workers plus a control token for BeamCore. The user's token never leaves this
+    process: ``token_provider`` returns it, sync or async, before every Box call that needs
+    the user's authority, so refreshing it is the caller's job. Tokens the SDK minted are
+    revoked with ``revoke_token`` or, with ``client_id`` and ``client_secret``, through Box's
+    ``/oauth2/revoke``. A Box destination is its transfer's only destination.
+    """
+
+    storage_location: str | None = Field(default=None, max_length=64)
+
+    provider: Literal["box"] = "box"
+    destination_id: str | None = None
+    #: Box folder the files are written to. The root folder is ``"0"``.
+    folder_id: str = Field(pattern=r"^[0-9]+$")
+    #: Name of the file in the folder. Defaults to the source's file name (its last path
+    #: segment); set it only for a single source. An existing file of that name receives a
+    #: new version.
+    file_name: str | None = None
+    token_provider: Callable[[], Awaitable[str] | str]
+    revoke_token: Callable[[str], Awaitable[None] | None] | None = None
+    client_id: str | None = None
+    client_secret: SecretStr | None = None
+    #: Upload tokens minted per upload session for the workers.
+    worker_credentials: int = Field(default=1, ge=1, le=16)
+    api_base_url: str = "https://api.box.com/2.0"
+    upload_base_url: str = "https://upload.box.com/api/2.0"
+    oauth_base_url: str = "https://api.box.com/oauth2"
+
+    @model_validator(mode="after")
+    def validate_destination(self) -> BoxProviderDestination:
+        if self.file_name is not None and (problem := _box_file_name_problem(self.file_name)):
+            raise ValueError(problem)
+        app_credentials = bool(
+            self.client_id
+            and self.client_id.strip()
+            and self.client_secret is not None
+            and self.client_secret.get_secret_value().strip()
+        )
+        if (self.revoke_token is not None) == app_credentials:
+            raise ValueError(
+                "box destination requires either revoke_token or client_id and client_secret"
+            )
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> BoxProviderDestination:
+        # The callbacks belong to the caller and every other field is immutable, so a shallow
+        # copy is a complete one.
+        return self.model_copy()
+
+
 class _S3CompatibleProviderConfig(BaseModel):
     """Any storage that speaks the S3 API (MinIO, Wasabi, Backblaze B2, R2, ...).
 
@@ -302,6 +394,7 @@ ProviderSourceConfig = (
     | AzureProviderSource
     | HippiusProviderSource
     | HuggingFaceProviderSource
+    | BoxProviderSource
     | S3CompatibleProviderSource
 )
 ProviderDestinationConfig = (
@@ -311,6 +404,7 @@ ProviderDestinationConfig = (
     | AzureProviderDestination
     | HippiusProviderDestination
     | HuggingFaceProviderDestination
+    | BoxProviderDestination
     | S3CompatibleProviderDestination
 )
 
@@ -330,13 +424,17 @@ class PlanningHttpSource(BaseModel):
 
 
 class PreparedHttpSource(BaseModel):
-    """Provider-agnostic source descriptor sent from the SDK to BeamCore."""
+    """Provider-agnostic source descriptor sent from the SDK to BeamCore.
+
+    BeamCore transfers sources of at least one byte. An empty source is never sent: a Box
+    destination writes it directly, and any other destination refuses it.
+    """
 
     source_id: str
     type: Literal["http"] = "http"
     provider: str | None = None
     url: str
-    size: int = Field(..., gt=0)
+    size: int = Field(..., ge=0)
     filename: str | None = None
     headers: dict[str, str] | None = None
     expires_at: str | None = None

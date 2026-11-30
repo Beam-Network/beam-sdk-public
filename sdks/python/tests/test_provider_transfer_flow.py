@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from contextlib import ExitStack
+from datetime import datetime
 from typing import Any
 from unittest.mock import patch
 
@@ -91,6 +92,8 @@ class ProviderHarness:
         self.aborted: list[dict[str, Any]] = []
         self.abort_failures = 0
         self.prepared_sources = 0
+        self.source_size = 4096
+        self.discovery_expires_in: list[int | None] = []
         self.signed_routes: list[dict[str, Any]] = []
         self.sign_delay = 0.0
         self.active_signs = 0
@@ -104,10 +107,11 @@ class ProviderHarness:
         self._stack = ExitStack()
 
     def __enter__(self) -> ProviderHarness:
-        def prepare_source(*_args: Any, **_kwargs: Any) -> PreparedHttpSource:
+        def prepare_source(*_args: Any, **kwargs: Any) -> PreparedHttpSource:
             self.prepared_sources += 1
+            self.discovery_expires_in.append(kwargs.get("expires_in"))
             return PreparedHttpSource(
-                source_id="src_0", url="https://source.example/file.bin", size=4096
+                source_id="src_0", url="https://source.example/file.bin", size=self.source_size
             )
 
         def prepare_destination(*_args: Any, **kwargs: Any) -> PreparedDestination:
@@ -358,6 +362,37 @@ class ProviderTransferFlowTests(unittest.IsolatedAsyncioTestCase):
             begins[1]["payload"]["route_generation_id"], "44444444-4444-4444-8444-444444444444"
         )
         self.assertNotEqual(begins[0]["payload"]["stream_id"], begins[1]["payload"]["stream_id"])
+
+    async def test_signed_url_lifetime_follows_the_delivered_bytes(self) -> None:
+        for expires_in, lifetime in ((None, 23_600), (600, 600)):
+            with self.subTest(expires_in=expires_in), ProviderHarness(self) as provider:
+                provider.source_size = 10**12
+                sdk, control = self.sdk()
+                control.prepare_plan_descriptor = multi_destination_descriptor(2)
+                started = time.time()
+                await sdk.transfers.prepare_provider_transfer(
+                    sources=[r2_source()],
+                    destinations=[r2_destination(), r2_destination()],
+                    transfer_id=TRANSFER_ID,
+                    expires_in=expires_in,
+                )
+                finished = time.time()
+                self.assertEqual(provider.discovery_expires_in, [expires_in or 3600])
+                self.assertEqual(len(provider.signed_routes), 2)
+                self.assertEqual(
+                    {route["expires_in"] for route in provider.signed_routes}, {lifetime}
+                )
+                self.assertEqual(sdk.transfers._integrity_context[TRANSFER_ID][3], lifetime)
+                begin = next(
+                    call
+                    for call in control.calls
+                    if call["message_type"] == "transfer.route_stream.begin"
+                )
+                expires_at = datetime.fromisoformat(
+                    begin["payload"]["urls_expires_at"]
+                ).timestamp()
+                self.assertGreaterEqual(expires_at, started + lifetime - 1)
+                self.assertLessEqual(expires_at, finished + lifetime + 1)
 
     async def test_worker_source_reads_are_pinned_to_the_prepared_source(self) -> None:
         recovery_request = {
@@ -671,6 +706,7 @@ class NatsControlParityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(options["tls_hostname"], "orch-gateway.b1m.ai")
         self.assertTrue(options["tls"].check_hostname)
         self.assertEqual(options["servers"], ["tls://orch-gateway.b1m.ai:4222"])
+        self.assertEqual(options["inbox_prefix"], b"_INBOX.c.b1m_key")
         plaintext = build_connection_options(
             nats_url="nats://127.0.0.1:4222", api_key="b1m_key", key_prefix="b1m_key"
         )
@@ -694,6 +730,7 @@ class NatsControlParityTests(unittest.IsolatedAsyncioTestCase):
             await control._connection()
         self.assertTrue(captured["tls_handshake_first"])
         self.assertEqual(captured["tls_hostname"], "orch-gateway.b1m.ai")
+        self.assertEqual(captured["inbox_prefix"], b"_INBOX.c.b1m_key")
 
     def test_route_splitting_targets_4_mib_and_honors_encoded_guards(self) -> None:
         def route(index: int, size: int) -> dict[str, Any]:

@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 import {
   BEAM_DEFAULT_NATS_URL,
-  BeamApiError,
   BeamClient,
   type DestConfig,
   type SourceConfig,
   type TransferStatusInfo
 } from "@beam-network/sdk";
+import { refusalText, warningText } from "./refusals.js";
 
 type ParsedOptions = Record<string, string | boolean | string[]>;
 
 const terminalStates = new Set(["completed", "failed", "cancelled", "canceled"]);
+const openClients: BeamClient[] = [];
 
 async function main(argv = process.argv.slice(2)): Promise<void> {
   const command = argv[0];
@@ -45,13 +46,16 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    if (error instanceof BeamApiError) {
-      console.error(`BEAM lifecycle error status=${error.status}`);
+    const refusal = refusalText(error);
+    if (refusal !== null) {
+      console.error(`Error: ${refusal}`);
       process.exitCode = 1;
       return;
     }
     console.error(`Error: ${safeCliErrorText(error)}`);
     process.exitCode = 1;
+  } finally {
+    await Promise.allSettled(openClients.splice(0).map((client) => client.close()));
   }
 }
 
@@ -174,12 +178,17 @@ function createClient(options: ParsedOptions): BeamClient {
   const environment = parseOptionalString(options.environment) ?? process.env.BEAM_ENV;
   const transferRuntimeShardCount = parseOptionalNumber(options["shard-count"], "--shard-count") ?? (process.env.TRANSFER_RUNTIME_SHARD_COUNT ? Number(process.env.TRANSFER_RUNTIME_SHARD_COUNT) : undefined);
 
-  return new BeamClient({
+  const client = new BeamClient({
     apiKey,
     natsUrl,
     environment,
-    transferRuntimeShardCount
+    transferRuntimeShardCount,
+    onWarning: (warning) => {
+      console.error(warningText(warning));
+    }
   });
+  openClients.push(client);
+  return client;
 }
 
 async function waitForTransfer(

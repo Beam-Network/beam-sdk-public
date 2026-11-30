@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     "adapters/express": "src/adapters/express.ts",
+    media: "src/media/index.ts",
   },
   format: ["esm", "cjs"],
   target: "node20",

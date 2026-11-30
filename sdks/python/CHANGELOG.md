@@ -1,5 +1,147 @@
 # Changelog
 
+## 0.17.0
+
+Additions:
+
+- `beam_network_sdk.media` (extra `media`, `cryptography`): beam-media-token/v1 minting and
+  verification (`MediaTokenSigner`, `verify_token`), media webhook verification
+  (`verify_media_webhook`), beam-sframe-v1 (`SFrameSender`, `SFrameReceiver`), customer key
+  documents (`MediaKeyIssuer`, `CustomerKeyProvider`), directory join, node ICE servers and QoE
+  beacons. Checked against the vendored media contract vectors in `tests/vectors/media`.
+- `beam_network_sdk.media.participant` (extra `media-rtc`, `aiortc`): server-side participants of
+  calls and stages: join with a token, receive PCM, I420 or encoded frames per participant,
+  subscribe by identity, participant and speaker events, publish PCM or Opus (and VP8), SFrame in
+  e2ee sessions, reconnects and QoE beacons. aiortc is pinned to 1.16 (its wheels pull PyAV,
+  whose binary wheels bundle GPL FFmpeg libraries; see the README).
+- `SFrameReceiver` bounds its per-KID state (spec 7.5): state only after a frame authenticates,
+  256 live KIDs, the least recently used one kept as a tombstone (4,096), `kid_limit` when the
+  tombstones are full, removed or replaced epochs never installed again. Participants count
+  `sframe_kid_limit` in their QoE beacons.
+- `SFrameSessionReceivers` (spec 7.5 receiver lifetime): the participant's key manager owns one
+  receiver per codec for the session, shared by every receive slot and kept across reconnects, so
+  a frame replayed after a forced reconnect is refused. `MediaRequestError.field` names the
+  unknown key of a `400 unknown_field`.
+  `members_only_refused` (members-only admission of e2ee/MLS sessions).
+- Sealed key documents (`beam-media-sealed-keys/v1`, `docs/media-bots.md`): an
+  e2ee session's keys sealed (HPKE) to one bot's X25519 key, whose private half (the seal key)
+  its app's server never has. `beam_network_sdk.media.SealedKeyProvider` (asks again while the
+  key URL answers `409 keys_pending` or `429`; refuses keys sealed over 10 min ago),
+  `seal_keys`, `open_sealed_keys`, `parse_seal_key`, `seal_public_key`. The bot kit uses it
+  when the secret `BEAM_MEDIA_SEAL_KEY` is set with `BEAM_MEDIA_KEY_URL`.
+- `beam_network_sdk.media.bot` (extra `media-bot`; `media-bot-whisper` adds faster-whisper): the
+  media bot kit, eleven bricks with the Go kit's names: `runtime`, `audio_in`, `segmentation`,
+  `audio_out` (profiles `voice` and `music`: stereo Opus `audio` application at 96–128 kbit/s
+  without DTX, encoded by the kit through PyAV), `sources`, `ai`, `turns`, `text_out`,
+  `control` (signed command endpoint and polling, D-B5), `capture`, `consent`. The helpers of
+  `examples/server-ai-backends` moved into it; that example package is removed. Its commands,
+  polling, delivery events, health, leave reasons and settings follow the protocol shared with
+  the Go kit (`docs/media-bots.md`); remote `play` goes through a location and host policy
+  (`BEAM_BOT_SOURCE_*`); consent fails closed (`consent_refused`).
+- `Participant.set_activities` (S65): `recording`, `transcribing`, `translating`, `assisting`;
+  the kit's consent brick resends its latest set after `rate_limited` (1 s,
+  `SET_ACTIVITIES_MIN_INTERVAL_MS`) and on every new event channel.
+- The kit mints `kind: "bot"` tokens (`BEAM_BOT_KIND`, `human` to leave the claim out for nodes
+  that predate S63).
+- Delivery receipts (S68): a `Participant` joins with an Ed25519 `receipt_key` of its own (in memory),
+  gives the directory's receipt grant to nodes, and signs every 20 s, per connection, its connected time
+  and the media bytes it received (a publication: sent). It joins again on `receipt_missing` and
+  `receipt_mismatch`; a publication its node closed that way is published again, alone. Nothing is signed with a directory that offers no grant, one from before S68 or a
+  node that binds none. The bot kit uses it as is. `beam_network_sdk.media.receipts` has the formats;
+  `directory.join` takes `receipt_key`.
+
+Changes:
+
+- Received bytes (receipts and beacons) are the contract's media bytes (11.5): header extensions count,
+  padding, RTX and packets received again do not.
+- The `dev` extra installs aiortc on Python 3.11+ only (aiortc 1.16 needs it); the participant
+  and bot kit tests skip on 3.10.
+- A pre-encoded publisher drops its oldest queued frame when nothing drains it (connecting,
+  recovering) instead of raising.
+- `beam_network_sdk.media` token verification follows S60 of `docs/media-delivery.md`:
+  `stream_key:*` identities are reserved for managed keys (`mk-*`, else `token_claims_invalid`),
+  and `TokenVerifier.verify` refuses a verified one with `token_grant_only` (an ingest grant is
+  accepted only by an ingest node). Vectors updated.
+
+Fixes:
+
+- `Participant` beacons carry the received bytes (aiortc 1.16 has none in its statistics, so they
+  said 0), retransmissions left out, and cover the connected time, also when the participant only
+  publishes or everyone is silent. None is sent while the receive connection is down.
+- A participant with more than one receive slot of a kind connects: nodes list their ICE
+  candidates in the first bundled media section only, and aiortc read them from the last one, so
+  ICE never started and the join timed out. Answers now get the bundle's candidates in every
+  bundled section before `setRemoteDescription` (WHEP, WHIP and renegotiations).
+- `Participant.connect` and reconnects wait out `503 topology_pending` (and `no_capacity`,
+  `rate_limited`) from the directory, asking again after `retry_after_ms` (a floor, with backoff
+  and jitter) up to `ParticipantConfig.join_max_wait` (30 s, 0: no retry); `connect_timeout` now
+  bounds opening the connection after the join.
+- Bot slot sizing counts audio and video against one total of 32 per connection
+  (`MAX_RECEIVE_SLOTS`): `audio_slots(listen, kind, video_slots)` and `Bot(video_slots=…)`.
+- Utterances end when a speaker stops sending or sends only DTX comfort noise: gaps between
+  chunks count as silence, `Segmenter.tick` (run by `Listener` every 100 ms) ends one after
+  `silence_ms` without a loud chunk, and `AudioIn` ends a track's utterance when it is muted or
+  detached. A publication's re-join waits out `topology_pending` too.
+- Voice agent: the system message is byte-stable across turns (`ai.call_messages`), so the
+  model server keeps its prompt cache and the time to first token stays flat; each user message
+  names its speaker with a quoted, capped `[from "name"]` prefix framed as an untrusted label, the
+  history window moves half its size at a time, and `ai.without_label` drops a label the model
+  echoes. Qwen3 models get `/no_think` and `ai.without_thinking` drops `<think>` blocks before
+  speech; with `thinking=True` it holds only the first 64 non-blank characters looking for a
+  `</think>` without its opening tag, so an answer without tags streams at once.
+
+## 0.16.0
+
+Additions:
+
+- R2 and GCS sources and destinations carry the location their bucket reports for
+  itself, as `bucket_location` in the transfer plan, when no `storage_location` is
+  declared. The client asks each bucket once, within three seconds; a bucket that does
+  not answer goes without it.
+- `signed_url_lifetime_seconds`: without `expires_in`, a transfer's signed URLs last one
+  hour plus the delivered bytes (source bytes × destinations) at 100 MB/s, at most seven
+  days.
+
+Changes:
+
+- Waiting on a transfer keeps going through retryable status failures.
+- A route batch is checked whole before it is split by payload size.
+
+## 0.15.0
+
+Additions:
+
+- Box as a transfer source: `BoxProviderSource` names a Box file by ID, and
+  `box_folder_sources` lists a folder's files, recursively. Each file is read at the
+  version recorded when the transfer is prepared, and workers get a Box download link
+  and a `Range`, never the access token.
+- Box as a transfer destination: `BoxProviderDestination` writes each source as one file
+  in a Box folder through a Box upload session, with file-scoped upload tokens the SDK
+  mints, renews and revokes as BeamCore asks. A source without a trusted SHA-1 is
+  digested by BeamCore when it can read the source directly over HTTPS; otherwise it is
+  refused with `box_trusted_digest_required` before anything is written.
+- `BoxAPIError` for failed Box calls and `BoxDestinationError` for refused Box
+  destinations, and the destination-session capability in `runtime.hello`, which
+  BeamCore uses to recover Box uploads after it restarts or moves a transfer. Keep the
+  SDK open until a Box transfer is terminal.
+
+## 0.14.0
+
+Additions:
+
+- `InsufficientCreditsError`, `BillingAccountNotLinkedError`, `ApiKeyInvalidError` and
+  `PermissionRequiredError` for credit, billing, key and permission refusals.
+- Lifecycle reply warnings such as `credits_low` are logged on the
+  `beam_network_sdk.warnings` logger.
+- `billing_parent` on `create_transfer`, `prepare_provider_transfer`,
+  `resume_provider_transfer`, `create`, `create_and_distribute` and `prepare`.
+- `beam-send` prints credit and key refusals and exits with status 1.
+
+## 0.13.5
+
+- BeamCore NATS connections use the inbox prefix `_INBOX.c.<key prefix>`, required once BeamCore scopes reply inboxes.
+- Transfer ids derived from an idempotency key are scoped to the authenticated client.
+
 ## 0.13.4
 
 - Worker source reads are pinned to the source object version captured at prepare.

@@ -1,6 +1,6 @@
 import { WebAgent, media } from "/sdk/index.js";
 const element = (id) => document.getElementById(id);
-let agent, subscription, publisher, viewer;
+let agent, subscription, publisher, viewer, upload;
 const scope = () => ({ roomId: element("room").value, channelId: element("channel").value });
 const log = (value) => {
   element("log").textContent =
@@ -26,7 +26,7 @@ action("connect", async () => {
   agent.on("state", ({ state }) => {
     element("state").textContent = state;
     if (state === "disconnected") {
-      subscription = publisher = viewer = undefined;
+      subscription = publisher = viewer = upload = undefined;
       element("local").srcObject = element("remote").srcObject = null;
       broadcasts([]);
     }
@@ -39,7 +39,7 @@ action("connect", async () => {
 action("disconnect", () => {
   agent?.disconnect();
   agent = undefined;
-  subscription = publisher = viewer = undefined;
+  subscription = publisher = viewer = upload = undefined;
 });
 action("join", async () => {
   const invitation = element("invitation").value;
@@ -50,13 +50,11 @@ action("join", async () => {
 async function discover() {
   const channels = await agent.listChannels(scope().roomId);
   element("channel").replaceChildren(
-    ...channels
-      .filter((channel) => channel.kind !== "stream")
-      .map((channel) => {
-        const option = new window.Option(`${channel.name} (${channel.kind})`, channel.id);
-        option.dataset.kind = channel.kind;
-        return option;
-      }),
+    ...channels.map((channel) => {
+      const option = new window.Option(`${channel.name} (${channel.kind})`, channel.id);
+      option.dataset.kind = channel.kind;
+      return option;
+    }),
   );
 }
 action("discover", discover);
@@ -69,7 +67,8 @@ action("subscribe", async () => {
   subscription.on("broadcasts", broadcasts);
   subscription.on("error", (error) => log(error.message));
   await subscription.ready;
-  broadcasts(subscription.broadcasts);
+  if (kind === "stream") download(subscription).catch((error) => log(error.message));
+  else broadcasts(subscription.broadcasts);
   log("Subscription ready.");
 });
 action("unsubscribe", async () => {
@@ -77,6 +76,28 @@ action("unsubscribe", async () => {
   subscription = undefined;
 });
 action("send", async () => log(await agent.publishMessage(scope(), element("message").value)));
+// Reading the readable returns flow-control credit; a reader ~768 KiB behind is cut.
+async function download(stream) {
+  const blob = await new window.Response(stream.readable).blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "beam-stream.bin";
+  link.textContent = `Download ${blob.size} received bytes`;
+  link.style.display = "block";
+  element("downloads").append(link);
+  log("Stream ended. Subscribe again for the next stream.");
+}
+action("sendFile", async () => {
+  const file = element("file").files[0];
+  if (!file) throw new Error("Select a file.");
+  upload = await agent.openStream(scope());
+  await file.stream().pipeTo(upload.writable);
+  log({ streamPublished: await upload.finish() });
+});
+action("cancelFile", async () => {
+  await upload?.cancel();
+  upload = undefined;
+});
 async function publish(capture) {
   await publisher?.close();
   const stream = await capture();

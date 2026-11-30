@@ -185,16 +185,24 @@ func TestBucketLocationAsksEachBucketOncePerClient(t *testing.T) {
 
 func TestBucketLocationFailuresLeaveTheLocationOut(t *testing.T) {
 	answers := []func(*http.Request) (*http.Response, error){
-		func(*http.Request) (*http.Response, error) { return locationResponse(http.StatusForbidden, locationBody("ENAM")), nil },
+		func(*http.Request) (*http.Response, error) {
+			return locationResponse(http.StatusForbidden, locationBody("ENAM")), nil
+		},
 		func(*http.Request) (*http.Response, error) {
 			return locationResponse(http.StatusMovedPermanently, locationBody("ENAM")), nil
 		},
-		func(*http.Request) (*http.Response, error) { return locationResponse(http.StatusOK, "<LocationConstraint/>"), nil },
-		func(*http.Request) (*http.Response, error) { return locationResponse(http.StatusOK, locationBody("")), nil },
+		func(*http.Request) (*http.Response, error) {
+			return locationResponse(http.StatusOK, "<LocationConstraint/>"), nil
+		},
+		func(*http.Request) (*http.Response, error) {
+			return locationResponse(http.StatusOK, locationBody("")), nil
+		},
 		func(*http.Request) (*http.Response, error) {
 			return locationResponse(http.StatusOK, locationBody("not a location")), nil
 		},
-		func(*http.Request) (*http.Response, error) { return locationResponse(http.StatusOK, "<html>gateway</html>"), nil },
+		func(*http.Request) (*http.Response, error) {
+			return locationResponse(http.StatusOK, "<html>gateway</html>"), nil
+		},
 		func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") },
 	}
 	for index, answer := range answers {

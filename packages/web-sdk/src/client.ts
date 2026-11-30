@@ -2,12 +2,11 @@
  * The Beam client.
  *
  * Owns the token provider and the control-plane transport, and exposes the
- * capability namespaces. Constructing it performs no network calls: the first
+ * capability namespaces (transfers, capture helpers). Constructing it performs no network calls: the first
  * token is minted lazily on the first operation, so creating a client during
  * app bootstrap costs nothing and cannot fail on a flaky network.
  */
 
-import { Broadcast } from "./broadcast/index.js";
 import type { TokenMinter } from "./core/auth/index.js";
 import { CachingTokenProvider, brokerMinter, callbackMinter, clientKeyMinter } from "./core/auth/index.js";
 import type { BeamToken, TokenProvider } from "./core/auth/types.js";
@@ -17,8 +16,7 @@ import { createLogger } from "./core/logger/index.js";
 import { HttpTransport } from "./core/transport/index.js";
 import { DEFAULT_TOKEN_URL, resolveConfig } from "./config.js";
 import type { BeamOptions, ResolvedConfig } from "./config.js";
-import { media } from "./media/index.js";
-import { Rooms } from "./rooms/index.js";
+import { media } from "./media/capture.js";
 import { Transfers } from "./transfers/index.js";
 
 export class Beam {
@@ -27,13 +25,13 @@ export class Beam {
   readonly #tokenProvider: TokenProvider;
   readonly #control: HttpTransport;
 
-  /** Rooms and live media. */
-  readonly rooms: Rooms;
-  /** One-to-many publish and watch. */
-  readonly broadcast: Broadcast;
   /** Data movement between storage endpoints. */
   readonly transfers: Transfers;
-  /** Camera, microphone, and screen capture helpers. */
+  /**
+   * Camera, microphone, and screen capture helpers. Calls, stages and broadcasts
+   * do not go through this client: they use media tokens from the customer
+   * backend (`connect`, `Call`, `Stage`, `Player`).
+   */
   readonly media = media;
 
   constructor(options: BeamOptions) {
@@ -66,8 +64,6 @@ export class Beam {
       maxAttempts: this.#config.maxAttempts,
     });
 
-    this.rooms = new Rooms({ control: this.#control, logger: this.#logger });
-    this.broadcast = new Broadcast({ control: this.#control, fetch: boundFetch, logger: this.#logger });
     this.transfers = new Transfers({ control: this.#control, logger: this.#logger });
 
     this.#logger.debug("Beam client ready", { controlUrl: this.#config.controlUrl, scopes: this.#config.scopes });

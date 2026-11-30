@@ -77,6 +77,10 @@ pub struct TransferCreateRequest {
     /// Defaults to [`SignedUrlFlow::SignedUrl`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_url_flow: Option<SignedUrlFlow>,
+    /// The billing operation the transfer belongs to; see
+    /// [`crate::ProviderTransferCreateInput::billing_parent`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_parent: Option<String>,
 }
 
 /// How signed URLs reach BeamCore. `signed_url` is the only flow.
@@ -808,10 +812,14 @@ pub struct TransferPrepareInput {
     pub destinations: Vec<PreparedDestination>,
     pub name: Option<String>,
     pub urls_expires_at: Option<String>,
-    /// Stable caller identity used to derive the transfer id.
+    /// Stable caller identity used, together with the API key's client identity, to derive
+    /// the transfer id.
     pub idempotency_key: Option<String>,
     /// Internal recovery generation; callers normally leave this unset.
     pub route_generation_id: Option<String>,
+    /// The billing operation the transfer belongs to; see
+    /// [`crate::ProviderTransferCreateInput::billing_parent`].
+    pub billing_parent: Option<String>,
 }
 
 /// Options for [`crate::BeamClient::wait_for_transfer_with_options`]. `None` selects the

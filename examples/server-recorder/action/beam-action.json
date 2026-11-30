@@ -1,0 +1,103 @@
+{
+  "name": "@beam/media-recorder",
+  "version": "0.1.0",
+  "displayName": "Media recorder",
+  "description": "Joins a Beam call or stage as a server-side participant and records every track (Opus to Ogg, VP8 to IVF, SFrame-decrypted in e2ee sessions) with a manifest of participants, tracks and dominant speakers. Output: one tar.gz.",
+  "author": "Beam",
+  "apiVersion": "workflow-actions/v2",
+  "runtime": {
+    "placements": ["local-workers", "external-workers"],
+    "defaultPlacement": "external-workers"
+  },
+  "execution": {
+    "runtime": "sandbox",
+    "taskMode": "single-worker",
+    "capabilityContract": "action-execution/v1",
+    "requiredCapabilities": ["action-execution/v1", "action-artifact-ports/v1"],
+    "requiredResources": { "capacitySlots": 1, "leaseSeconds": 120 }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["directoryUrl"],
+    "properties": {
+      "directoryUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Edge directory base URL (BEAM_MEDIA_DIRECTORY_URL)."
+      },
+      "token": {
+        "type": "string",
+        "pattern": "^bmt1\\.",
+        "description": "A media token of the recorder (subscribe role is enough)."
+      },
+      "tokenUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Or: your backend's URL answering {\"token\"} (POST); its Authorization value comes from the secret BEAM_BOT_TOKEN_URL_AUTH."
+      },
+      "keyUrl": { "type": "string", "format": "uri", "description": "Customer key URL of an e2ee session." },
+      "listen": { "type": "string", "description": "Identities to record, comma-separated (default: everyone)." },
+      "maxSeconds": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 86400,
+        "description": "Stop after this many seconds (default: until the session ends)."
+      },
+      "uploadUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Also upload each file with HTTP PUT under this base URL (secret BEAM_RECORDER_UPLOAD_AUTH: Authorization)."
+      }
+    }
+  },
+  "inputs": {},
+  "outputs": {
+    "recording": {
+      "type": "artifact",
+      "cardinality": "one",
+      "format": "application/gzip",
+      "required": true,
+      "transport": "reference",
+      "description": "tar.gz of the track files and manifest.json."
+    }
+  },
+  "permissions": [],
+  "contracts": {
+    "resources": {
+      "cpuMillis": 86400000,
+      "memoryMiB": 512,
+      "timeoutSeconds": 86400,
+      "maxArtifactBytes": 16384,
+      "maxArtifacts": 4,
+      "maxInputBytes": 16384,
+      "maxOutputBytes": 16384,
+      "maxReferenceBytes": 10737418240
+    },
+    "recovery": { "retry": "idempotent", "externalEffects": "none" },
+    "computation": { "semanticId": "beam.media-recorder/v1" }
+  },
+  "actionRun": {
+    "profiles": [
+      {
+        "sandbox": {
+          "runtime": "oci",
+          "oci_image": "registry.example.com/your-org/media-recorder:0.1.0",
+          "command": ["/action/recorder"]
+        },
+        "placements": ["org-agents", "external-workers"]
+      }
+    ],
+    "lifetimes": ["task"],
+    "resources": { "cpu_millis": 1000, "memory_bytes": 536870912, "scratch_bytes": 21474836480 },
+    "retry": "safe"
+  },
+  "trustLevel": "external",
+  "catalog": {
+    "category": "media",
+    "maturity": "experimental",
+    "owner": "Beam",
+    "tags": ["media", "recording", "webrtc", "server-participant"],
+    "changelog": [{ "version": "0.1.0", "notes": ["Initial version."] }]
+  }
+}

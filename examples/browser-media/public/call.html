@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Beam call example</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <nav><a href="/">examples</a><a href="/stage.html">stage</a><a href="/broadcast.html">broadcast</a></nav>
+    <h1>Call</h1>
+    <div class="controls">
+      <input id="session" placeholder="msn_… (an interactive session)" />
+      <button id="create" type="button">New session</button>
+      <button id="join" type="button" class="primary">Join</button>
+      <button id="leave" type="button" disabled>Leave</button>
+    </div>
+    <div class="controls">
+      <button id="camera" type="button" disabled>Camera</button>
+      <button id="mic" type="button" disabled>Microphone</button>
+      <button id="screen" type="button" disabled>Share screen</button>
+      <button id="mute" type="button" disabled>Mute mic</button>
+      <span id="state" class="stats">not connected</span>
+    </div>
+    <div id="tiles" class="grid"></div>
+    <ul id="events" class="log" aria-live="polite"></ul>
+    <script type="module" src="/call.js"></script>
+  </body>
+</html>

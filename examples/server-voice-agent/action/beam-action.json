@@ -1,0 +1,162 @@
+{
+  "name": "@beam/media-voice-agent",
+  "version": "0.2.0",
+  "displayName": "Voice agent in a call",
+  "description": "Joins a Beam call or stage as a server-side participant, transcribes the speakers, answers with a chat model and speaks the answer on its own audio track (barge-in supported). Speech to text, chat and text to speech are pluggable: any OpenAI-compatible endpoint, or local faster-whisper on the Worker's GPU. Output: the conversation as JSON lines.",
+  "author": "Beam",
+  "apiVersion": "workflow-actions/v2",
+  "runtime": {
+    "placements": ["local-workers", "external-workers"],
+    "defaultPlacement": "external-workers"
+  },
+  "execution": {
+    "runtime": "sandbox",
+    "taskMode": "single-worker",
+    "capabilityContract": "action-execution/v1",
+    "requiredCapabilities": ["action-execution/v1", "action-artifact-ports/v1"],
+    "requiredResources": { "capacitySlots": 1, "leaseSeconds": 120 }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["directoryUrl", "llmModel", "ttsUrl"],
+    "properties": {
+      "directoryUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Edge directory base URL (BEAM_MEDIA_DIRECTORY_URL)."
+      },
+      "token": { "type": "string", "pattern": "^bmt1\\.", "description": "A publish media token of the agent." },
+      "tokenUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Or: your backend's URL answering {\"token\"} (POST); Authorization from the secret BEAM_BOT_TOKEN_URL_AUTH."
+      },
+      "projectId": {
+        "type": "string",
+        "description": "Or, with the secret BEAM_MEDIA_SIGNING_KEY: the project, key and session to mint the agent's own token."
+      },
+      "keyId": { "type": "string" },
+      "sessionId": { "type": "string" },
+      "identity": { "type": "string", "default": "bot", "description": "The agent's identity in the session." },
+      "name": { "type": "string", "maxLength": 64, "description": "The agent's display name." },
+      "keyUrl": { "type": "string", "format": "uri", "description": "Customer key URL of an e2ee session." },
+      "listen": {
+        "type": "string",
+        "description": "Identities the agent listens to, comma-separated (default: everyone)."
+      },
+      "language": { "type": "string", "description": "Spoken language hint (ISO 639-1)." },
+      "prompt": { "type": "string", "maxLength": 8000, "description": "System prompt of the chat model." },
+      "stt": { "type": "string", "enum": ["openai-compatible", "faster-whisper"], "default": "openai-compatible" },
+      "sttUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "OpenAI-compatible base URL for /audio/transcriptions (secret BEAM_BOT_STT_API_KEY)."
+      },
+      "sttModel": { "type": "string" },
+      "sttDevice": {
+        "type": "string",
+        "enum": ["auto", "cpu", "cuda"],
+        "default": "auto",
+        "description": "faster-whisper device."
+      },
+      "llmUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "OpenAI-compatible base URL for /chat/completions, for example the Beam Inference API (secret BEAM_BOT_LLM_API_KEY)."
+      },
+      "inferenceUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Beam Inference API base URL, the chat default when llmUrl is not set (secret BEAM_INFERENCE_API_KEY)."
+      },
+      "llmModel": { "type": "string" },
+      "answer": {
+        "type": "string",
+        "enum": ["always", "name", "addressed"],
+        "default": "always",
+        "description": "Answer every utterance, those naming the agent, or only those addressed to it (name or wake word first)."
+      },
+      "wakeWords": {
+        "type": "string",
+        "description": "Names that call the agent, comma-separated (default: its name)."
+      },
+      "aloneSeconds": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 86400,
+        "description": "Leave after this many seconds without another human (default 0 = never)."
+      },
+      "ttsUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "OpenAI-compatible base URL for /audio/speech (secret BEAM_BOT_TTS_API_KEY)."
+      },
+      "ttsModel": { "type": "string" },
+      "ttsVoice": { "type": "string" },
+      "maxSeconds": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 86400,
+        "description": "Leave after this many seconds (default: until the session ends)."
+      }
+    }
+  },
+  "inputs": {},
+  "outputs": {
+    "conversation": {
+      "type": "artifact",
+      "cardinality": "one",
+      "format": "application/x-ndjson",
+      "required": true,
+      "transport": "reference",
+      "description": "The conversation, one JSON line per entry: what each speaker said (kind speech) and the agent's answers (kind answer), with stream times."
+    }
+  },
+  "permissions": [],
+  "contracts": {
+    "resources": {
+      "cpuMillis": 86400000,
+      "memoryMiB": 4096,
+      "timeoutSeconds": 86400,
+      "maxArtifactBytes": 16384,
+      "maxArtifacts": 4,
+      "maxInputBytes": 65536,
+      "maxOutputBytes": 16384,
+      "maxReferenceBytes": 268435456
+    },
+    "recovery": { "retry": "idempotent", "externalEffects": "external" },
+    "computation": { "semanticId": "beam.media-voice-agent/v1" }
+  },
+  "actionRun": {
+    "profiles": [
+      {
+        "sandbox": {
+          "runtime": "oci",
+          "oci_image": "registry.example.com/your-org/media-voice-agent:0.2.0",
+          "command": ["python3", "/action/agent.py"]
+        },
+        "placements": ["org-agents", "external-workers"]
+      }
+    ],
+    "lifetimes": ["task"],
+    "resources": { "cpu_millis": 2000, "memory_bytes": 4294967296, "scratch_bytes": 4294967296 },
+    "retry": "safe"
+  },
+  "trustLevel": "external",
+  "catalog": {
+    "category": "media",
+    "maturity": "experimental",
+    "owner": "Beam",
+    "tags": ["media", "voice-agent", "speech-to-text", "text-to-speech", "webrtc", "server-participant"],
+    "changelog": [
+      {
+        "version": "0.2.0",
+        "notes": [
+          "Built on the bot kit: streamed answers, answer modes, activities (fails closed without a kind bot token), leave when alone."
+        ]
+      },
+      { "version": "0.1.0", "notes": ["Initial version."] }
+    ]
+  }
+}

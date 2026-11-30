@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Beam broadcast example</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <nav><a href="/">examples</a><a href="/call.html">call</a><a href="/stage.html">stage</a></nav>
+    <h1>Broadcast</h1>
+    <div class="controls">
+      <input id="session" placeholder="msn_… (a broadcast) or mrec_… (a recording)" />
+      <button id="play" type="button" class="primary">Play</button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <select id="quality" disabled>
+        <option value="auto">auto</option>
+      </select>
+    </div>
+    <div class="player"><video id="video" controls muted playsinline></video></div>
+    <p id="stats" class="stats"></p>
+    <ul id="events" class="log" aria-live="polite"></ul>
+    <script type="module" src="/broadcast.js"></script>
+  </body>
+</html>

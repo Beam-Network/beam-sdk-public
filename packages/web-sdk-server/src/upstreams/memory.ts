@@ -5,20 +5,15 @@
  * network, and no coordinator — which is what makes the examples runnable on a
  * laptop before anyone has been issued a key.
  *
- * It is a development fixture, not a Beam implementation: rooms it returns point
- * at whatever media URL you give it, and transfers advance on a timer. It exists
+ * It is a development fixture, not a Beam implementation: transfers advance on
+ * a timer. It exists
  * so the browser code paths can be exercised honestly, not to simulate Beam.
  */
 
 import { BrokerError } from "../types.js";
-import type { BeamUpstream, CreateRoomInput, CreateTransferInput, RoomRecord, TransferRecord } from "../types.js";
+import type { BeamUpstream, CreateTransferInput, TransferRecord } from "../types.js";
 
 export interface MemoryUpstreamOptions {
-  /**
-   * Media URL handed back with every room. Point it at a local SFU to exercise
-   * real WebRTC, or leave the default to exercise everything up to signalling.
-   */
-  mediaUrl?: string;
   /** Simulated transfer size, in bytes. */
   totalBytes?: number;
   /** Simulated bytes moved per tick. */
@@ -29,12 +24,10 @@ export interface MemoryUpstreamOptions {
 }
 
 export function memoryUpstream(options: MemoryUpstreamOptions = {}): BeamUpstream {
-  const mediaUrl = (options.mediaUrl ?? "http://127.0.0.1:8788/t/tun_local/webrtc/pub_local").replace(/\/+$/, "");
   const totalBytes = options.totalBytes ?? 64 * 1024 * 1024;
   const bytesPerTick = options.bytesPerTick ?? 8 * 1024 * 1024;
   const tickMs = options.tickMs ?? 400;
 
-  const rooms = new Map<string, RoomRecord>();
   const transfers = new Map<string, TransferRecord>();
   const cancelled = new Set<string>();
 
@@ -42,30 +35,6 @@ export function memoryUpstream(options: MemoryUpstreamOptions = {}): BeamUpstrea
   const nextId = (prefix: string): string => `${prefix}_${(counter += 1).toString().padStart(4, "0")}`;
 
   return {
-    async createRoom(input: CreateRoomInput): Promise<RoomRecord> {
-      const id = nextId("room");
-      const room: RoomRecord = {
-        id,
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + (input.ttlSeconds ?? 3600) * 1000).toISOString(),
-        media: {
-          url: mediaUrl,
-          token: `local-media-token-${id}`,
-          whipUrl: `${mediaUrl}/whip`,
-          whepUrl: `${mediaUrl}/whep`,
-        },
-      };
-      rooms.set(id, room);
-      return room;
-    },
-
-    async getRoom(roomId: string): Promise<RoomRecord> {
-      const room = rooms.get(roomId);
-      if (!room) throw new BrokerError(`No such room: ${roomId}.`, 404, "not_found");
-      return room;
-    },
-
     async createTransfer(input: CreateTransferInput): Promise<TransferRecord> {
       const id = nextId("tr");
       const record: TransferRecord = {

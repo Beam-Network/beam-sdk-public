@@ -25,7 +25,7 @@ pub use client::{
 };
 pub use error::{BeamApiError, StorageAccessCode};
 pub use models::*;
-pub use nats_control::BEAM_ROUTE_TARGET_PAYLOAD_BYTES;
+pub use nats_control::{BeamWarning, BEAM_ROUTE_TARGET_PAYLOAD_BYTES};
 pub use provider_config::HUGGINGFACE_REPO_TYPES;
 pub use provider_flow::{
     BeforeTransferPrepareCallback, MultipartGroupReadyCallback, ProviderCallbackFuture,

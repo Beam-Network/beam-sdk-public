@@ -1,7 +1,8 @@
 use crate::error::{sanitized_error_summary, BeamApiError};
 use crate::huggingface::{self, HuggingFaceConfig, HuggingFaceFileMetadata};
 use crate::nats_control::{
-    is_recoverable_route_stream_error, iso_after, iso_now, NatsControl, NatsTerminalSignalWaiter,
+    is_recoverable_route_stream_error, is_retryable_lifecycle_error, iso_after, iso_now,
+    NatsControl, NatsTerminalSignalWaiter,
     RecoveryFuture, RecoveryLease, RouteRecoverySignerHandle,
 };
 use crate::performance::{Diagnostics, SdkPerformanceSummary};
@@ -13,9 +14,9 @@ use crate::provider_signing::{
 use crate::route_stream::{
     count_distinct_route_chunks, materialize_plan_chunk, route_coordinate_checksum_for_routes,
     route_generation_id_for_prepare_idempotency_key, signed_route_delivery_index,
-    sort_routes_by_delivery, transfer_id_for_idempotency_key, validate_compact_transfer_plan,
-    validate_id, validate_multipart_group_manifest, validate_signed_route_manifest_contract,
-    RouteStreamSender,
+    sort_routes_by_delivery, transfer_id_for_idempotency_key, validate_billing_parent,
+    validate_compact_transfer_plan, validate_id, validate_multipart_group_manifest,
+    validate_signed_route_manifest_contract, RouteStreamSender,
 };
 use crate::{
     AttachSignedUrlsResponse, DistributeResponse, HippiusProviderDestination,
@@ -117,7 +118,11 @@ pub struct BeamClient {
     /// successful submission is never repeated.
     integrity_submissions: Arc<StdMutex<HashMap<String, IntegrityGrantEntry>>>,
     recovery_signers: Arc<StdMutex<HashMap<String, OwnedRecoverySigner>>>,
+    pub(crate) bucket_locations: BucketLocations,
 }
+
+pub(crate) type BucketLocations =
+    Arc<StdMutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<String>>>>>>;
 
 /// A transfer's recovery signer and the recovery lease that installed it. A fenced-off owner may
 /// only stop its own signer, never a replacement owner's.
@@ -364,6 +369,7 @@ impl BeamClient {
             integrity_submissions: Arc::new(StdMutex::new(HashMap::new())),
             diagnostics: Diagnostics::default(),
             recovery_signers: Arc::new(StdMutex::new(HashMap::new())),
+            bucket_locations: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -402,6 +408,10 @@ impl BeamClient {
     /// Receives bounded, best-effort summaries without signed storage grants.
     pub fn on_diagnostics(&self, callback: impl Fn(SdkPerformanceSummary) + Send + Sync + 'static) {
         self.diagnostics.set(Arc::new(callback));
+    }
+
+    pub fn on_warning(&self, callback: impl Fn(crate::BeamWarning) + Send + Sync + 'static) {
+        self.control.set_warning_handler(Arc::new(callback));
     }
 
     pub(crate) fn remember_integrity_signer(
@@ -513,6 +523,7 @@ impl BeamClient {
         &self,
         mut request: TransferCreateRequest,
     ) -> Result<TransferCreateResponse, BeamApiError> {
+        validate_billing_parent(request.billing_parent.as_deref())?;
         if request
             .transfer_id
             .as_deref()
@@ -520,6 +531,7 @@ impl BeamClient {
             .is_empty()
         {
             request.transfer_id = Some(transfer_id_for_idempotency_key(
+                &self.control.client_id().await?,
                 request.idempotency_key.as_deref(),
             ));
         }
@@ -669,6 +681,7 @@ impl BeamClient {
             urls_expires_at,
             idempotency_key,
             route_generation_id,
+            billing_parent: None,
         })
         .await
     }
@@ -692,10 +705,14 @@ impl BeamClient {
         request_key: Option<String>,
         provider_part_size: Option<u64>,
     ) -> Result<TransferPrepareResponse, BeamApiError> {
-        let transfer_id = input
-            .transfer_id
-            .clone()
-            .unwrap_or_else(|| transfer_id_for_idempotency_key(input.idempotency_key.as_deref()));
+        validate_billing_parent(input.billing_parent.as_deref())?;
+        let transfer_id = match input.transfer_id.clone() {
+            Some(transfer_id) => transfer_id,
+            None => transfer_id_for_idempotency_key(
+                &self.control.client_id().await?,
+                input.idempotency_key.as_deref(),
+            ),
+        };
         validate_id(&transfer_id, "transfer_id")?;
         let prepare_idempotency_key =
             request_key.unwrap_or_else(|| format!("transfer:{transfer_id}:prepare"));
@@ -717,6 +734,9 @@ impl BeamClient {
         }
         if let Some(expires_at) = input.urls_expires_at {
             body["urls_expires_at"] = json!(expires_at);
+        }
+        if let Some(billing_parent) = input.billing_parent {
+            body["billing_parent"] = json!(billing_parent);
         }
         let result: TransferPrepareResponse = self
             .lifecycle_request(
@@ -1141,17 +1161,24 @@ impl BeamClient {
         let started = Instant::now();
         let result = async {
             loop {
-                let status = self.transfer_status(transfer_id).await?;
-                match status.status.as_str() {
-                    "completed" => {
-                        // The parts have landed; publish them as a Hub commit before reporting
-                        // success.
-                        self.finalize_huggingface_uploads(transfer_id).await?;
-                        return Ok(status);
-                    }
-                    "failed" => return Err(BeamApiError::transfer_failed(status.error_message)),
-                    "cancelled" => return Err(BeamApiError::TransferCancelled),
-                    _ => {}
+                // A status request can fail while Runtime restarts; the transfer's recovery lease
+                // keeps it going.
+                match self.transfer_status(transfer_id).await {
+                    Ok(status) => match status.status.as_str() {
+                        "completed" => {
+                            // The parts have landed; publish them as a Hub commit before reporting
+                            // success.
+                            self.finalize_huggingface_uploads(transfer_id).await?;
+                            return Ok(status);
+                        }
+                        "failed" => {
+                            return Err(BeamApiError::transfer_failed(status.error_message))
+                        }
+                        "cancelled" => return Err(BeamApiError::TransferCancelled),
+                        _ => {}
+                    },
+                    Err(error) if is_retryable_lifecycle_error(&error) => {}
+                    Err(error) => return Err(error),
                 }
                 let elapsed = started.elapsed();
                 if elapsed >= timeout {

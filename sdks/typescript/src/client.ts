@@ -1,5 +1,6 @@
 import { SdkPerformanceCollector, SourceSignatureHistory, currentSdkPerformance, measureSdkPhase } from "./performance.js";
 import {
+  BucketLocations,
   signMultipartRecovery,
   abortMultipartUpload,
   createMultipartUpload,
@@ -15,9 +16,20 @@ import {
   signListMultipartUpload,
   signSourceReadRange,
   signSourceChunk,
+  signSourceObject,
+  signedUrlLifetimeSeconds,
   boundedGrantExpiry,
-  isHuggingFaceProvider
+  earliestExpiry,
+  isHuggingFaceProvider,
+  sourceTrustedSha1
 } from "./provider-signing.js";
+import {
+  BOX_SESSION_GROUP_ID_METADATA_KEY,
+  BoxDestinationError,
+  BoxDestinationSessionProvider,
+  isBoxDestinationConfig
+} from "./box.js";
+import { runDestinationSessionOperation } from "./destination-session.js";
 import {
   describe as describeHuggingFace,
   hashSourceStream,
@@ -47,6 +59,7 @@ import type {
   ProviderTransferCreateInput,
   ProviderTransferResumeInput,
   RawTransferCreateInput,
+  RouteStreamManifestGroup,
   SignedChunkRoute,
   SignedUrlFlow,
   TransferCancelResponse,
@@ -62,6 +75,7 @@ import {
   BEAM_DEFAULT_NATS_URL,
   compactSignedRoutes,
   isRecoverableRouteStreamError,
+  isRetryableLifecycleError,
   type RouteRecoverySignReplyPayload,
   type RouteRecoverySignRequestPayload,
   type TransferRecoveryLease
@@ -81,7 +95,8 @@ export class BeamRouteRecoveryPendingError extends Error {
 import { multipartPartNumber } from "./multipart-limits.js";
 
 export { BEAM_DEFAULT_NATS_URL };
-export const BEAM_DEFAULT_MULTIPART_CONTROL_CONCURRENCY = 2;
+export const BEAM_DEFAULT_MULTIPART_CONTROL_CONCURRENCY = 32;
+const PROVIDER_SOURCE_DISCOVERY_CONCURRENCY = 32;
 
 export class BeamProviderTransferError extends AggregateError {
   readonly transferId: string;
@@ -185,11 +200,12 @@ type TransferPrepareInput = {
   signedUrlFlow?: SignedUrlFlow;
   idempotencyKey?: string;
   routeGenerationId?: string;
+  billingParent?: string;
 };
 
 type TransferPrepareRequestOptions = {
   requestKey?: string;
-  /** Part size a Hugging Face LFS destination dictates; never a caller preference. */
+  /** Part size a Hugging Face LFS or Box destination dictates; never a caller preference. */
   providerPartSize?: number;
 };
 
@@ -208,6 +224,9 @@ export class BeamClient {
   private readonly integrityGrantCache = new Map<string, { transferId: string; expiresAt: number; fingerprint: string; payload: Promise<Record<string, unknown>> }>();
   private readonly integrityAuditSubmissions = new Map<string, Promise<void>>();
   private readonly huggingFaceUploads = new Map<string, HuggingFaceUploadState[]>();
+  /** Box destinations by transfer: served from prepare until the transfer is terminal or the client closes. */
+  private readonly destinationSessions = new Map<string, { provider: BoxDestinationSessionProvider; stop: () => void }>();
+  private readonly bucketLocations: BucketLocations;
 
   constructor(options: BeamClientOptions = {}) {
     this.onDiagnostics = options.onDiagnostics;
@@ -231,17 +250,24 @@ export class BeamClient {
       subjectPrefix: options.transferClientSubjectPrefix,
       transferRuntimeShardCount: options.transferRuntimeShardCount,
       requestTimeoutMs: options.requestTimeoutMs,
-      maxPayloadBytes: options.maxPayloadBytes
+      maxPayloadBytes: options.maxPayloadBytes,
+      onWarning: options.onWarning
     });
     this.fetchImpl = options.fetch ?? globalThis.fetch;
 
     if (!this.fetchImpl) {
       throw new Error("A fetch implementation is required.");
     }
+    this.bucketLocations = new BucketLocations(this.fetchImpl);
   }
 
+  /**
+   * Closes the client. A Box destination cannot finish without this client, so every Box
+   * session still running is abandoned and every token minted for it revoked.
+   */
   async close(): Promise<void> {
     this.stopAllRecoverySigners();
+    await Promise.all([...this.destinationSessions.keys()].map((transferId) => this.finishDestinationSession(transferId, "closed")));
     return this.control.close();
   }
 
@@ -251,7 +277,8 @@ export class BeamClient {
   }
 
   async createRawTransfer(input: RawTransferCreateInput): Promise<TransferCreateResponse> {
-    const transferId = await transferIdForIdempotencyKey(input.idempotencyKey);
+    validateBillingParent(input.billingParent);
+    const transferId = await transferIdForIdempotencyKey(await this.control.clientId(), input.idempotencyKey);
     const body = compact({
       transfer_id: transferId,
       sources: input.sources,
@@ -262,7 +289,8 @@ export class BeamClient {
       chunk_hashes: input.chunkHashes,
       callbacks: input.callbacks,
       progressive_mode: input.progressiveMode || undefined,
-      signed_url_flow: input.signedUrlFlow ?? "signed_url"
+      signed_url_flow: input.signedUrlFlow ?? "signed_url",
+      billing_parent: input.billingParent
     });
     return this.control.request<TransferCreateResponse>("transfer.create", body, {
       transferId,
@@ -292,8 +320,31 @@ export class BeamClient {
     if (["completed", "failed", "cancelled"].includes(status.status)) {
       this.control.releaseRecoveryLease(transferId);
       this.stopRecoverySigner(transferId);
+      await this.finishDestinationSession(transferId, status.status as "completed" | "failed" | "cancelled");
     }
     return status;
+  }
+
+  /**
+   * Ends a transfer's Box destination session. BeamCore finalizes or abandons every group
+   * before the transfer is terminal; whatever it left open is abandoned here unless the transfer
+   * completed, and every token still live is revoked.
+   */
+  private async finishDestinationSession(
+    transferId: string,
+    outcome: "completed" | "failed" | "cancelled" | "closed"
+  ): Promise<void> {
+    const session = this.destinationSessions.get(transferId);
+    if (!session) return;
+    this.destinationSessions.delete(transferId);
+    try {
+      if (outcome !== "completed") await session.provider.abandonAll(`transfer_${outcome}`);
+      await session.provider.close();
+    } catch {
+      // A token that could not be revoked still expires on its own within about an hour.
+    } finally {
+      session.stop();
+    }
   }
 
   distributeTransfer(transferId: string): Promise<DistributeResponse> {
@@ -348,7 +399,9 @@ export class BeamClient {
     input: TransferPrepareInput,
     options: TransferPrepareRequestOptions = {}
   ): Promise<TransferPrepareResponse> {
-    const transferId = input.transferId ?? await transferIdForIdempotencyKey(input.idempotencyKey);
+    validateBillingParent(input.billingParent);
+    const transferId =
+      input.transferId ?? await transferIdForIdempotencyKey(await this.control.clientId(), input.idempotencyKey);
     validateId(transferId, "transferId");
     const prepareIdempotencyKey = options.requestKey ?? `transfer:${transferId}:prepare`;
     const routeGenerationId =
@@ -363,7 +416,8 @@ export class BeamClient {
         name: input.name,
         provider_part_size: options.providerPartSize,
         urls_expires_at: input.urlsExpiresAt,
-        signed_url_flow: input.signedUrlFlow ?? "signed_url"
+        signed_url_flow: input.signedUrlFlow ?? "signed_url",
+        billing_parent: input.billingParent
       }),
       {
         transferId,
@@ -481,7 +535,7 @@ export class BeamClient {
 
   private async executeProviderTransfer(input: ProviderTransferCreateInput, resume?: ProviderTransferResumeInput): Promise<TransferPrepareResponse> {
     input.signal?.throwIfAborted();
-    const expiresIn = input.expiresIn ?? 3600;
+    validateBillingParent(input.billingParent);
     const requestedSignedUrlFlow: SignedUrlFlow = input.signedUrlFlow ?? "signed_url";
     const retainedRecoveryInput: ProviderTransferCreateInput = {
       ...input,
@@ -492,11 +546,23 @@ export class BeamClient {
       onMultipartGroupReady: undefined,
       throwIfCancelled: undefined
     };
-    const preparedDestinations = retainedRecoveryInput.destinations.map((destination, index) =>
+    const boxDestination = retainedRecoveryInput.destinations.find(isBoxDestinationConfig);
+    if (boxDestination && retainedRecoveryInput.destinations.length !== 1) {
+      throw new BoxDestinationError("box_destination_not_alone", "a Box destination must be its transfer's only destination");
+    }
+    if (boxDestination && resume) {
+      throw new BoxDestinationError(
+        "box_destination_not_resumable",
+        "a Box destination's upload sessions and tokens live in the client that prepared it; another owner cannot resume it"
+      );
+    }
+    const describedDestinations = retainedRecoveryInput.destinations.map((destination, index) =>
       prepareProviderDestination(destination, { index })
     );
+    const destinationLocations = Promise.all(retainedRecoveryInput.destinations.map((destination) => this.bucketLocations.lookup(destination)));
+    const sourceLocations = Promise.all(retainedRecoveryInput.sources.map((source) => this.bucketLocations.lookup(source)));
     const destinationsById = new Map<string, ProviderDestinationConfig>();
-    preparedDestinations.forEach((preparedDestination, index) => {
+    describedDestinations.forEach((preparedDestination, index) => {
       const destination = retainedRecoveryInput.destinations[index];
       if (!destination) {
         throw new Error(`missing provider destination config for prepared destination ${preparedDestination.destination_id}`);
@@ -506,35 +572,85 @@ export class BeamClient {
 
     await input.throwIfCancelled?.();
     const discoveryTelemetry = new SdkPerformanceCollector();
-    const preparedSources = await discoveryTelemetry.measure("sdk.discovery", () => Promise.all(
-      retainedRecoveryInput.sources.map((source, index) =>
-        prepareProviderSource(source, { index, expiresIn, fetchImpl: this.fetchImpl, signal: input.signal })
-      )
+    const discoveredSources = await discoveryTelemetry.measure("sdk.discovery", () => mapOrderedWithConcurrency(
+      retainedRecoveryInput.sources,
+      PROVIDER_SOURCE_DISCOVERY_CONCURRENCY,
+      (source, index) => prepareProviderSource(source, { index, expiresIn: input.expiresIn, fetchImpl: this.fetchImpl, signal: input.signal })
     ));
+    const [sourceLocationValues, destinationLocationValues] = await Promise.all([sourceLocations, destinationLocations]);
+    const preparedSources = discoveredSources.map((source, index) => withBucketLocation(source, sourceLocationValues[index]));
+    const preparedDestinations = describedDestinations.map((destination, index) => withBucketLocation(destination, destinationLocationValues[index]));
+    const expiresIn = input.expiresIn ?? signedUrlLifetimeSeconds(
+      preparedSources.reduce((total, source) => total + source.size, 0) * preparedDestinations.length
+    );
     await input.throwIfCancelled?.();
-    const huggingFace = await this.planHuggingFaceUploads({
-      sources: retainedRecoveryInput.sources,
-      preparedSources,
-      destinations: retainedRecoveryInput.destinations,
-      preparedDestinations
-    });
-    await input.throwIfCancelled?.();
-    await input.onBeforeTransferPrepare?.();
-    input.signal?.throwIfAborted();
-    const prepareInput: TransferPrepareInput = {
-      sources: preparedSources,
-      destinations: preparedDestinations,
-      name: input.name,
-      signedUrlFlow: requestedSignedUrlFlow,
-      ...(resume ? { transferId: resume.transferId } : { idempotencyKey: input.idempotencyKey, routeGenerationId: input.routeGenerationId })
-    };
-    const prepared = await this.prepareTransferWithRequestKey(prepareInput, {
-      requestKey: resume ? `transfer:${resume.transferId}:prepare:resume:${randomUuid()}` : undefined,
-      providerPartSize: huggingFace.providerPartSize
-    });
-    if (resume && prepared.transfer_id !== resume.transferId) throw new Error("resumed provider transfer id mismatch");
-    input.signal?.throwIfAborted();
+    let transferSources = preparedSources.map((prepared, index) => ({
+      prepared,
+      config: retainedRecoveryInput.sources[index]!
+    }));
+    const destinationSession = boxDestination
+      ? new BoxDestinationSessionProvider({
+        config: boxDestination,
+        destinationId: preparedDestinations[0]!.destination_id,
+        fetchImpl: this.fetchImpl,
+        trustedSha1: (source, signal) => sourceTrustedSha1(source.config, source.prepared, signal ? { signal } : {}),
+        signSource: (source, plan) => signSourceObject({
+          source: source.config,
+          ...plannedSourcePin(plan, source.prepared.source_id),
+          expiresIn,
+          fetchImpl: this.fetchImpl
+        })
+      })
+      : undefined;
+    let destinationPartSize: number | undefined;
+    if (destinationSession) {
+      const plan = await destinationSession.plan(transferSources, input.signal);
+      destinationPartSize = plan.providerPartSize;
+      transferSources = transferSources.filter((source) => !plan.writtenSourceIds.includes(source.prepared.source_id));
+    } else {
+      const empty = preparedSources.find((source) => source.size === 0);
+      if (empty) throw new Error(`source ${empty.source_id} is empty; Beam cannot transfer an empty file`);
+    }
+    let prepared: TransferPrepareResponse;
+    let huggingFace: Awaited<ReturnType<BeamClient["planHuggingFaceUploads"]>>;
+    try {
+      huggingFace = await this.planHuggingFaceUploads({
+        sources: transferSources.map((source) => source.config),
+        preparedSources: transferSources.map((source) => source.prepared),
+        destinations: retainedRecoveryInput.destinations,
+        preparedDestinations
+      });
+      await input.throwIfCancelled?.();
+      await input.onBeforeTransferPrepare?.();
+      input.signal?.throwIfAborted();
+      const prepareInput: TransferPrepareInput = {
+        sources: transferSources.map((source) => source.prepared),
+        destinations: preparedDestinations,
+        name: input.name,
+        signedUrlFlow: requestedSignedUrlFlow,
+        billingParent: input.billingParent,
+        ...(resume ? { transferId: resume.transferId } : { idempotencyKey: input.idempotencyKey, routeGenerationId: input.routeGenerationId })
+      };
+      prepared = await this.prepareTransferWithRequestKey(prepareInput, {
+        requestKey: resume ? `transfer:${resume.transferId}:prepare:resume:${randomUuid()}` : undefined,
+        providerPartSize: destinationPartSize ?? huggingFace.providerPartSize
+      });
+      if (resume && prepared.transfer_id !== resume.transferId) throw new Error("resumed provider transfer id mismatch");
+      input.signal?.throwIfAborted();
+      if (destinationSession && prepared.success) {
+        destinationSession.assertPlan(prepared);
+        const stop = await this.control.serveDestinationSession(
+          prepared.transfer_id,
+          (request) => runDestinationSessionOperation(destinationSession, request)
+        );
+        this.destinationSessions.set(prepared.transfer_id, { provider: destinationSession, stop });
+      }
+    } catch (error) {
+      await destinationSession?.abandonAll("prepare_failed").catch(() => undefined);
+      throw error;
+    }
     if (!prepared.success) {
+      await destinationSession?.abandonAll("prepare_failed").catch(() => undefined);
       return prepared;
     }
     if (huggingFace.states.length) {
@@ -545,14 +661,9 @@ export class BeamClient {
       huggingFace.states.map((state) => [state.destinationId, state])
     );
 
-    const sourcesById = new Map<string, ProviderSourceConfig>();
-    preparedSources.forEach((preparedSource, index) => {
-      const source = retainedRecoveryInput.sources[index];
-      if (!source) {
-        throw new Error(`missing provider source config for prepared source ${preparedSource.source_id}`);
-      }
-      sourcesById.set(preparedSource.source_id, source);
-    });
+    const sourcesById = new Map<string, ProviderSourceConfig>(
+      transferSources.map((source) => [source.prepared.source_id, source.config])
+    );
 
     const multipartUploads = new Map<string, MultipartUploadCleanupState>();
     if (resume) restoreProviderMultipartIdentities(prepared, destinationsById, resume.multipartGroups, multipartUploads);
@@ -618,6 +729,10 @@ export class BeamClient {
         });
         routeStreamBeginAttempted = true;
         await routeStream.begin();
+        // A replay carries no session group: BeamCore recovers each one with describe_group.
+        if (destinationSession && !recoveryReplay) {
+          await routeStream.addManifestGroups(await destinationSession.manifestGroups(input.signal));
+        }
         multipartGroupWaiters = createMultipartGroupWaiters(prepared, destinationsById);
         multipartManifestTask = telemetry.measure("sdk.multipart_create", () => createMultipartGroupManifest({
           prepared,
@@ -679,10 +794,10 @@ export class BeamClient {
                 chunk.source_id,
                 finalObjectKey
               );
-              const upload = isDirectPutDestination(destination)
+              const upload = !usesS3MultipartUpload(destination)
                 ? undefined
                 : await telemetry.measure("sdk.multipart_ready_wait", async () => multipartGroupWaiters.get(multipartGroupId)?.promise);
-              if (!isDirectPutDestination(destination) && !upload) throw new Error(`multipart group manifest is missing for ${chunk.source_id}:${target.destination_id}`);
+              if (usesS3MultipartUpload(destination) && !upload) throw new Error(`multipart group manifest is missing for ${chunk.source_id}:${target.destination_id}`);
               telemetry.gauge("signing_active_peak", ++activeSigning);
               return telemetry.measure("sdk.signing", () => this.signProviderRoute({
                 chunk,
@@ -743,6 +858,7 @@ export class BeamClient {
                 cleanupConcurrency: this.multipartControlConcurrency
               });
             } finally {
+              await this.finishDestinationSession(prepared.transfer_id, "failed");
               // The retained recovery input owns the same destination objects used by
               // multipart cleanup. Releasing it earlier scrubs their scoped credentials
               // before abortMultipartUpload can clean up already-created uploads.
@@ -1054,10 +1170,34 @@ export class BeamClient {
       });
     }
 
+    if (isBoxDestinationConfig(input.destination)) {
+      const session = this.destinationSessions.get(input.transferId)?.provider;
+      if (!session) throw new Error(`the Box destination session of transfer ${input.transferId} is not running`);
+      const { destUrl, groupId } = session.routeTarget(input.chunk.source_id);
+      return signDestinationRoute({
+        chunk: input.chunk,
+        target: {
+          ...input.target,
+          object_key: input.finalObjectKey,
+          // The group carries the credentials; the route names it and nothing else.
+          metadata: {
+            [BOX_SESSION_GROUP_ID_METADATA_KEY]: groupId,
+            ...(input.target.metadata?.delivery_index !== undefined ? { delivery_index: input.target.metadata.delivery_index } : {})
+          }
+        },
+        source: input.source,
+ sourceGrant: input.sourceGrant,
+        destination: input.destination,
+        expiresIn: input.expiresIn,
+        destUrl,
+        fetchImpl: this.fetchImpl
+      });
+    }
+
     if (isHippiusDestination(input.destination)) {
       return signDestinationRoute({
         chunk: input.chunk,
-        target: { ...input.target, metadata: partRouteMetadata(input.target.metadata) },
+        target: { ...input.target, metadata: directPutRouteMetadata(input.target.metadata) },
         source: input.source,
  sourceGrant: input.sourceGrant,
         destination: input.destination,
@@ -1144,7 +1284,7 @@ export class BeamClient {
             const source = input.sourcesById.get(requested.source_id);
             const destination = input.destinationsById.get(requested.destination_id);
             if (!source || !destination) throw new Error("route recovery provider configuration is unavailable");
-            const upload = isDirectPutDestination(destination)
+            const upload = !usesS3MultipartUpload(destination)
               ? undefined
               : await this.recoveryMultipartUploadState({
                   prepared: input.prepared,
@@ -1161,10 +1301,10 @@ export class BeamClient {
               chunk,
               target: {
                 ...target,
-                // Direct-PUT destinations (Hippius, Hugging Face) keep the planned
-                // per-chunk key exactly as initial materialization does; only
-                // multipart destinations sign parts against the final object key.
-                object_key: isDirectPutDestination(destination) ? target.object_key : requested.final_object_key,
+                // Destinations without an S3 multipart upload keep the planned per-chunk
+                // key exactly as initial materialization does; only multipart
+                // destinations sign parts against the final object key.
+                object_key: usesS3MultipartUpload(destination) ? requested.final_object_key : target.object_key,
                 metadata: {
                   ...(target.metadata ?? {}),
                   ...(requested.destination_metadata ?? {}),
@@ -1437,7 +1577,11 @@ export class BeamClient {
         } = chunk;
         return {
           ...grantChunk,
-          source: { ...sourceGrant, expires_at: boundedGrantExpiry(sourceGrant.url, grantExpiresAt) },
+          source: {
+            url: sourceGrant.url,
+            headers: sourceGrant.headers,
+            expires_at: boundedGrantExpiry(sourceGrant.url, earliestExpiry(grantExpiresAt, sourceGrant.expiresAt))
+          },
           destination: { ...destinationGrant, expires_at: boundedGrantExpiry(destinationGrant.url, grantExpiresAt) }
         };
       }
@@ -1504,16 +1648,20 @@ export class BeamClient {
     }
     try {
       while (true) {
-        const status = await this.transferStatus(transferId);
-        if (status.status === "completed") {
+        // A status request can fail while Runtime restarts; the transfer's recovery lease keeps it going.
+        const status = await this.transferStatus(transferId).catch((error: unknown) => {
+          if (!isRetryableLifecycleError(error)) throw error;
+          return null;
+        });
+        if (status?.status === "completed") {
           // The parts have landed; publish them as a Hub commit before reporting success.
           await this.finalizeHuggingFaceUploads(transferId);
           return status;
         }
-        if (status.status === "failed") {
+        if (status?.status === "failed") {
           throw transferFailedError(transferId, status.error_message);
         }
-        if (status.status === "cancelled") {
+        if (status?.status === "cancelled") {
           throw new Error("Transfer cancelled");
         }
         if (Date.now() - startedAt >= timeoutMs) {
@@ -1631,7 +1779,7 @@ class RouteStreamSender {
     });
   }
 
-  async addManifestGroups(groups: MultipartGroupManifest[]): Promise<void> {
+  async addManifestGroups(groups: RouteStreamManifestGroup[]): Promise<void> {
     const started = performance.now();
     if (!groups.length) return;
     await Promise.all(groups.map(async (group) => {
@@ -1771,7 +1919,8 @@ class RouteKeysChecksum {
   private count = 0;
 
   async addMany(routeKeys: string[]): Promise<void> {
-    const digests = await Promise.all(routeKeys.map(sha256Bytes));
+    const sha256 = await nodeSha256();
+    const digests = sha256 ? routeKeys.map(sha256) : await Promise.all(routeKeys.map(sha256Bytes));
     for (const digest of digests) {
       for (let index = 0; index < this.bytes.length; index += 1) {
         this.bytes[index] ^= digest[index] ?? 0;
@@ -1836,7 +1985,7 @@ async function stableRouteStreamId(input: {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 }
 
-async function stableManifestBatchIdentity(groups: MultipartGroupManifest[]): Promise<string> {
+async function stableManifestBatchIdentity(groups: RouteStreamManifestGroup[]): Promise<string> {
   const identities = groups
     .map((group) => `${group.multipart_group_id}:${group.source_id}:${group.destination_id}`)
     .sort();
@@ -1957,13 +2106,21 @@ function materializePlanChunk(
   };
 }
 
+let nodeSha256Loader: Promise<((value: string) => Uint8Array) | null> | undefined;
+
+/** Node's synchronous SHA-256, or null in runtimes without `node:crypto`. */
+function nodeSha256(): Promise<((value: string) => Uint8Array) | null> {
+  nodeSha256Loader ??= import("node:crypto").then(
+    ({ createHash }) => (value: string) => new Uint8Array(createHash("sha256").update(value).digest()),
+    () => null
+  );
+  return nodeSha256Loader;
+}
+
 async function sha256Bytes(value: string): Promise<Uint8Array> {
-  const input = new TextEncoder().encode(value);
-  if (globalThis.crypto?.subtle) {
-    return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", input));
-  }
-  const { createHash } = await import("node:crypto");
-  return new Uint8Array(createHash("sha256").update(value).digest());
+  const sha256 = await nodeSha256();
+  if (sha256) return sha256(value);
+  return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
 }
 
 function hex(bytes: Uint8Array): string {
@@ -2114,7 +2271,7 @@ function createMultipartGroupWaiters(
   for (const source of prepared.plan_descriptor.sources) {
     for (const destination of prepared.plan_descriptor.destinations) {
       const destinationConfig = destinationsById.get(destination.destination_id);
-      if (!destinationConfig || isDirectPutDestination(destinationConfig)) continue;
+      if (!destinationConfig || !usesS3MultipartUpload(destinationConfig)) continue;
       const finalObjectKey = destination.final_object_keys[source.source_id];
       if (!finalObjectKey) throw new Error(`plan final object key not found: ${source.source_id}:${destination.destination_id}`);
       const groupId = multipartGroupStateKey(prepared.transfer_id, destination.destination_id, source.source_id, finalObjectKey);
@@ -2136,7 +2293,7 @@ function restoreProviderMultipartIdentities(
     for (const target of prepared.plan_descriptor.destinations) {
       const destination = destinations.get(target.destination_id);
       if (!destination) throw new Error("provider_multipart_recovery_destination_invalid");
-      if (isDirectPutDestination(destination)) continue;
+      if (!usesS3MultipartUpload(destination)) continue;
       const objectKey = target.final_object_keys[source.source_id];
       if (!objectKey) throw new Error("provider_multipart_recovery_object_invalid");
       const key = multipartGroupStateKey(prepared.transfer_id,target.destination_id,source.source_id,objectKey);
@@ -2182,7 +2339,7 @@ async function createMultipartGroupManifest(input: {
       if (!destinationConfig) {
         throw new Error(`BeamCore returned unknown destination_id: ${destination.destination_id}`);
       }
-      if (isDirectPutDestination(destinationConfig)) {
+      if (!usesS3MultipartUpload(destinationConfig)) {
         return { ok: true as const, state: null };
       }
       const finalObjectKey = destination.final_object_keys[source.source_id];
@@ -2492,9 +2649,14 @@ function randomUuid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-async function transferIdForIdempotencyKey(idempotencyKey: string | undefined): Promise<string> {
+/**
+ * Transfer id for a caller idempotency key, scoped to the authenticated client: the same key
+ * under the same client always derives the same id, while the public id is not guessable from
+ * the key alone and two clients using one key never collide. No key derives a random id.
+ */
+async function transferIdForIdempotencyKey(clientId: string, idempotencyKey: string | undefined): Promise<string> {
   if (!idempotencyKey?.trim()) return randomUuid();
-  return stableUuidFromIdentity(`beam-transfer:${idempotencyKey.trim()}`);
+  return stableUuidFromIdentity(`beam-transfer:${clientId}:${idempotencyKey.trim()}`);
 }
 
 async function routeGenerationIdForPrepareIdempotencyKey(idempotencyKey: string): Promise<string> {
@@ -2524,9 +2686,21 @@ function compact<T extends Record<string, unknown>>(input: T): Record<string, un
   return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 }
 
+function withBucketLocation<T extends { metadata?: Record<string, unknown> }>(entry: T, location: string | undefined): T {
+  return location ? { ...entry, metadata: { ...entry.metadata, bucket_location: location } } : entry;
+}
+
 function validateId(value: string, name: string): void {
   if (!value || value.includes("/") || value.includes("..")) {
     throw new Error(`${name} is invalid`);
+  }
+}
+
+const BILLING_PARENT_PATTERN = /^[A-Za-z0-9._:@/+=-]{1,256}$/;
+
+function validateBillingParent(value: string | undefined): void {
+  if (value !== undefined && (typeof value !== "string" || !BILLING_PARENT_PATTERN.test(value))) {
+    throw new Error("billingParent must be 1 to 256 letters, digits and . _ : @ / + = -");
   }
 }
 
@@ -2564,11 +2738,12 @@ function isHippiusDestination(destination: ProviderDestinationConfig): destinati
 }
 
 /**
- * Destinations that take a plain PUT per chunk instead of an S3 multipart upload. BeamCore
- * rejects multipart route metadata for these, so they never get a multipart group manifest.
+ * Destinations written through an S3 multipart upload. The others never get an S3 multipart
+ * group: Hippius and Hugging Face take a plain PUT per chunk, and BeamCore rejects multipart
+ * route metadata for them; a Box destination has its own `box_session` group.
  */
-function isDirectPutDestination(destination: ProviderDestinationConfig): boolean {
-  return isHippiusDestination(destination) || isHuggingFaceProvider(destination);
+function usesS3MultipartUpload(destination: ProviderDestinationConfig): boolean {
+  return !isHippiusDestination(destination) && !isHuggingFaceProvider(destination) && !isBoxDestinationConfig(destination);
 }
 
 /** Resolve the path a Hugging Face upload commits to, expanding a trailing-slash prefix. */
@@ -2589,7 +2764,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function clearRecoverySecrets(input: ProviderTransferCreateInput): void {
-  const secretKeys = new Set(["access_key_id", "secret_access_key", "session_token", "api_token", "token", "password"]);
+  const secretKeys = new Set(["access_key_id", "secret_access_key", "session_token", "api_token", "token", "password", "client_secret"]);
   for (const provider of [...input.sources, ...input.destinations]) {
     const record = provider as unknown as Record<string, unknown>;
     for (const key of secretKeys) {

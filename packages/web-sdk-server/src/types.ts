@@ -10,32 +10,6 @@
 
 import type { BeamScope, BeamTokenClaims } from "./token.js";
 
-/** The media plane descriptor handed to the browser. */
-export interface RoomMedia {
-  /** Base URL for signalling and media. Carries its own capability token. */
-  url: string;
-  token?: string;
-  whipUrl?: string;
-  whepUrl?: string;
-}
-
-export interface RoomRecord {
-  id: string;
-  name?: string;
-  createdAt: string;
-  expiresAt?: string;
-  media: RoomMedia;
-}
-
-export interface CreateRoomInput {
-  name?: string;
-  ttlSeconds?: number;
-  region?: string;
-  metadata?: Record<string, unknown>;
-  /** Set by `beam.broadcast.createChannel`. */
-  mode?: string;
-}
-
 export interface TransferProgressRecord {
   bytesCompleted: number;
   totalBytes?: number;
@@ -77,14 +51,11 @@ export interface BeamSessionContext {
 /**
  * The Beam-facing half of the broker.
  *
- * Every method is optional except room reads, so a broker can expose only what
- * the application actually uses. A call to a missing capability answers 501
- * rather than failing obscurely.
+ * Every method is optional, so a broker can expose only what the application
+ * actually uses. A call to a missing capability answers 501 rather than failing
+ * obscurely.
  */
 export interface BeamUpstream {
-  createRoom?(input: CreateRoomInput, context: BeamSessionContext): Promise<RoomRecord>;
-  getRoom?(roomId: string, context: BeamSessionContext): Promise<RoomRecord>;
-
   createTransfer?(input: CreateTransferInput, context: BeamSessionContext): Promise<TransferRecord>;
   getTransfer?(transferId: string, context: BeamSessionContext): Promise<TransferRecord>;
   cancelTransfer?(transferId: string, context: BeamSessionContext): Promise<void>;

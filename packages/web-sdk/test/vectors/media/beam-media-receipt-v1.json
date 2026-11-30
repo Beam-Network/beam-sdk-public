@@ -1,0 +1,1585 @@
+{
+  "binding": {
+    "session": "msn_test0000000000000000000000",
+    "node": "sfu-1",
+    "connection": "c_5Wq0mYb1kT3xZ8aR",
+    "nonce": "n0nce-subscribe-0001"
+  },
+  "client_bytes": [
+    {
+      "media_bytes": 3915000,
+      "name": "browser-inbound",
+      "streams": [
+        {
+          "bytes": 3500000,
+          "header_bytes": 180000,
+          "retransmitted_bytes": 41000
+        },
+        {
+          "bytes": 240000,
+          "header_bytes": 36000
+        }
+      ]
+    },
+    {
+      "media_bytes": 950000,
+      "name": "with-fec",
+      "streams": [
+        {
+          "bytes": 1000000,
+          "header_bytes": 50000,
+          "retransmitted_bytes": 10000,
+          "fec_bytes": 90000
+        }
+      ]
+    },
+    {
+      "media_bytes": 500000,
+      "name": "payload-only-statistics",
+      "streams": [
+        {
+          "bytes": 500000
+        }
+      ]
+    },
+    {
+      "media_bytes": 50,
+      "name": "never-negative",
+      "streams": [
+        {
+          "bytes": 100,
+          "retransmitted_bytes": 200
+        },
+        {
+          "bytes": 50
+        }
+      ]
+    }
+  ],
+  "client_totals": [
+    {
+      "description": "A renegotiation drops a stream: its bytes stay in the total.",
+      "name": "stream-vanishes",
+      "readings": [
+        {
+          "media_bytes": 1650,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1000,
+              "header_bytes": 100
+            },
+            {
+              "id": "b",
+              "bytes": 500,
+              "header_bytes": 50
+            }
+          ]
+        },
+        {
+          "media_bytes": 2200,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1500,
+              "header_bytes": 150
+            }
+          ]
+        },
+        {
+          "media_bytes": 2772,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 2000,
+              "header_bytes": 200
+            },
+            {
+              "id": "c",
+              "bytes": 10,
+              "header_bytes": 12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "The media part of a stream goes down while its bytes grow: nothing is added, nothing is taken off.",
+      "name": "retransmissions-first",
+      "readings": [
+        {
+          "media_bytes": 1100,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1000,
+              "header_bytes": 100
+            }
+          ]
+        },
+        {
+          "media_bytes": 1100,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1100,
+              "header_bytes": 110,
+              "retransmitted_bytes": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "A stream whose bytes counter restarts adds its new value.",
+      "name": "stream-resets",
+      "readings": [
+        {
+          "media_bytes": 1100,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1000,
+              "header_bytes": 100
+            }
+          ]
+        },
+        {
+          "media_bytes": 1320,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 200,
+              "header_bytes": 20
+            }
+          ]
+        },
+        {
+          "media_bytes": 2310,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1100,
+              "header_bytes": 110
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "The same reading again adds nothing.",
+      "name": "idle-stream",
+      "readings": [
+        {
+          "media_bytes": 1100,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1000,
+              "header_bytes": 100
+            }
+          ]
+        },
+        {
+          "media_bytes": 1100,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1000,
+              "header_bytes": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "description": "No statistics: the last total.",
+      "name": "no-streams",
+      "readings": [
+        {
+          "media_bytes": 1100,
+          "streams": [
+            {
+              "id": "a",
+              "bytes": 1000,
+              "header_bytes": 100
+            }
+          ]
+        },
+        {
+          "media_bytes": 1100,
+          "streams": []
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "description": "Honest receipts every 20 s; a resend of the last one changes nothing.",
+      "name": "every-20-s",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 1215000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.I7hM9Ps0x8G3EEiKef23AhejSPz8SN3NArjTniAszBKOdyOlEBEct9QOdT589Iml79GmUoiuj2YqnAp2yHVYBQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 40000,
+            "media_bytes": 2415000
+          },
+          "now_ms": 1798761640000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjozOTkwMCwibWVkaWFfYnl0ZXMiOjI0MDAwMDB9.B-Y-osAoP-oouFPO0BaC2ejHQaOZdTQqAefJBWOaMjnDs6nDBMJFrFtbbs4ms1V6jrsVVFQK-hRrDPMft_bTBA"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3615000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo1OTkwMCwibWVkaWFfYnl0ZXMiOjM2MDAwMDB9.aHA88oJkXE3vl1CmMQoL-LurHMUAFe2Y6F1n7b1b3ROX3qfTgG69uqEzHUj6xRHG9p_fS-VaA3YRyjSFbTnyDA"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 80000,
+            "media_bytes": 4815000
+          },
+          "now_ms": 1798761680000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6NCwiY29ubmVjdGVkX21zIjo3OTkwMCwibWVkaWFfYnl0ZXMiOjQ4MDAwMDB9.VPaFO_5upDS0uBdpQCjgCStl6QgYJecwXnz2rrZ-bJW5Mj4t6ma7_cth4wK6htj0qcVGFbZwRgE4qsKfw_2LDw"
+        },
+        {
+          "now_ms": 1798761800000,
+          "refusal": null
+        },
+        {
+          "now_ms": 1798761800001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "No receipt: missing more than 120 s after the connection's first instant.",
+      "name": "never",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "now_ms": 1798761720000,
+          "refusal": null
+        },
+        {
+          "now_ms": 1798761720001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "One receipt of 0 in the first minute, too young to judge, does not renew the 120 s.",
+      "name": "young-zero",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 59000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761659000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjowLCJtZWRpYV9ieXRlcyI6MH0.xNniPDFiiIyXLdUvzNmXbJ8_Tu7JKXJ23ci8F35-OVuNFA5a-5UcNW1YTZlG91NE0gyv__hNxse_HXkNKitCDg"
+        },
+        {
+          "now_ms": 1798761720000,
+          "refusal": null
+        },
+        {
+          "now_ms": 1798761720001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "The same with the bytes right and no time.",
+      "name": "young-zero-time",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 59000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761659000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjowLCJtZWRpYV9ieXRlcyI6MzAwMDAwMDB9.Hoxh_GHvXBGxGkhBx7Var8JerQxKWi11HvVqR84_UHfhXiPK-xPCClLNHbzdfwbHmELGdTLksdUkcpwpE7xiBA"
+        },
+        {
+          "now_ms": 1798761720001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "One that agrees renews them from the moment it came.",
+      "name": "young-honest",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 59000,
+            "media_bytes": 3555000
+          },
+          "now_ms": 1798761659000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo1ODkwMCwibWVkaWFfYnl0ZXMiOjM1NDAwMDB9.7sRSLolZN6BAm9-QxVVhzbQLe2eYDPkjKZ_n-vWcSVpi0iFQE27SDvjYKcPt2iPbvZS0Kaj7thDh3UCw8rrjCA"
+        },
+        {
+          "now_ms": 1798761779000,
+          "refusal": null
+        },
+        {
+          "now_ms": 1798761779001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "At 10 s nothing hidden is above the floors: it agrees.",
+      "name": "young-within-floors",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 10000,
+            "media_bytes": 1000000
+          },
+          "now_ms": 1798761610000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjowLCJtZWRpYV9ieXRlcyI6MH0.xNniPDFiiIyXLdUvzNmXbJ8_Tu7JKXJ23ci8F35-OVuNFA5a-5UcNW1YTZlG91NE0gyv__hNxse_HXkNKitCDg"
+        },
+        {
+          "now_ms": 1798761730000,
+          "refusal": null
+        },
+        {
+          "now_ms": 1798761730001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "A young receipt that does not agree, then one that does: renewed by the second.",
+      "name": "young-then-honest",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 30000,
+            "media_bytes": 1800000
+          },
+          "now_ms": 1798761630000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjowLCJtZWRpYV9ieXRlcyI6MH0.xNniPDFiiIyXLdUvzNmXbJ8_Tu7JKXJ23ci8F35-OVuNFA5a-5UcNW1YTZlG91NE0gyv__hNxse_HXkNKitCDg"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 100000,
+            "media_bytes": 6015000
+          },
+          "now_ms": 1798761700000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjo5OTkwMCwibWVkaWFfYnl0ZXMiOjYwMDAwMDB9.rURZ447PPWVRujSqIl0_Efgs0fSKqA6ndZ7h3pXa7PjXvGFIERVS8UJFFf7BTNcOps1waCE-Z8jCjTjx6bOzBw"
+        },
+        {
+          "now_ms": 1798761820000,
+          "refusal": null
+        },
+        {
+          "now_ms": 1798761820001,
+          "refusal": "receipt_missing"
+        }
+      ]
+    },
+    {
+      "description": "A receipt that disagrees after the first minute renews nothing.",
+      "name": "disagrees-late",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3615000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo1OTkwMCwibWVkaWFfYnl0ZXMiOjM2MDAwMDB9.99MYvMAnMLBS_mj1yrXmwDAXoQNtR4RQpmLV29h4PAQ2877y_rReFbXMqMGVDkzlCDFJc3RBN14Ni86MhtUaDQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 110000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761710000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM2MDAwMDB9.4DEKzlBaPQTyiGKxx6LqEXKJ3gdSWXwNhha8aBSYKHPHdn7kTlqCfSC5IRaOazvUS-evEAhZqXAMeGboB5AbBg"
+        },
+        {
+          "now_ms": 1798761780001,
+          "refusal": "receipt_mismatch"
+        }
+      ]
+    },
+    {
+      "description": "One receipt a minute (a throttled background tab) never goes missing.",
+      "name": "throttled-tab",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3615000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo1OTkwMCwibWVkaWFfYnl0ZXMiOjM2MDAwMDB9.99MYvMAnMLBS_mj1yrXmwDAXoQNtR4RQpmLV29h4PAQ2877y_rReFbXMqMGVDkzlCDFJc3RBN14Ni86MhtUaDQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 121000,
+            "media_bytes": 7275000
+          },
+          "now_ms": 1798761721000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoxMjA5MDAsIm1lZGlhX2J5dGVzIjo3MjYwMDAwfQ.y5gUxPOaUsIena_Y77fyJI-ks8KBHIjeKnbfKArWUfKRtds5I12aAA2ZREW2j9rnTKL9U_YWh5OWdLG9xRkrAg"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 182000,
+            "media_bytes": 10935000
+          },
+          "now_ms": 1798761782000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjoxODE5MDAsIm1lZGlhX2J5dGVzIjoxMDkyMDAwMH0.gWAJFwCuGzo13acLwc8ztrsJmf9s8yX7s2PGOCZd_vtE_6gD0-AMkEoxedW-Ja86BOp4KR2TOdf12VuGZQfQDA"
+        },
+        {
+          "now_ms": 1798761902000,
+          "refusal": null
+        }
+      ]
+    },
+    {
+      "description": "The same receipt again is a duplicate, at any time.",
+      "name": "resend",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 1215000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.I7hM9Ps0x8G3EEiKef23AhejSPz8SN3NArjTniAszBKOdyOlEBEct9QOdT589Iml79GmUoiuj2YqnAp2yHVYBQ"
+        },
+        {
+          "expect": "duplicate",
+          "node": {
+            "connected_ms": 21000,
+            "media_bytes": 1275000
+          },
+          "now_ms": 1798761621000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.I7hM9Ps0x8G3EEiKef23AhejSPz8SN3NArjTniAszBKOdyOlEBEct9QOdT589Iml79GmUoiuj2YqnAp2yHVYBQ"
+        }
+      ]
+    },
+    {
+      "description": "A frozen page: a new sequence with the same totals is accepted.",
+      "name": "frozen-page",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 1215000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.I7hM9Ps0x8G3EEiKef23AhejSPz8SN3NArjTniAszBKOdyOlEBEct9QOdT589Iml79GmUoiuj2YqnAp2yHVYBQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20100,
+            "media_bytes": 1215000
+          },
+          "now_ms": 1798761680000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.PrmtEbJu90yzVj53Bq_FoMXiwxojyWQt80Vg_xmElzHnppI3y-rbFBTwaew-wuW8VJHVCS1GqghrlGaVr99JAQ"
+        }
+      ]
+    },
+    {
+      "description": "Another session, node, connection or nonce, each alone.",
+      "name": "foreign-binding",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "receipt_connection",
+          "node": {
+            "connected_ms": 0,
+            "media_bytes": 0
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX290aGVyMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.A_us4YdRc6e2j8XXYLlUvKrtqfXHRqMX679BV1noQ3OSTkGJfrgoT68sBtTIPzEOtaeoGIPtH1YFP24qUNDECA"
+        },
+        {
+          "expect": "receipt_connection",
+          "node": {
+            "connected_ms": 0,
+            "media_bytes": 0
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InJlbGF5LXdldXItMSIsImNvbm5lY3Rpb24iOiJjXzVXcTBtWWIxa1QzeFo4YVIiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwic2VxdWVuY2UiOjMsImNvbm5lY3RlZF9tcyI6NjAwMDAsIm1lZGlhX2J5dGVzIjozNzQxMjAwfQ.qXg4IoqJNlBSkHcmJeKEGCJpmBNP7Mb5gaWwO9xrSaW_q123GF9BxICE32ko_3aJcOjFr63TZJGtbSEPTFAPBA"
+        },
+        {
+          "expect": "receipt_connection",
+          "node": {
+            "connected_ms": 0,
+            "media_bytes": 0
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfOFhOLXlTZHhlaUtkNjVESCIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.DscMRQh7B4DKpMgTEiKodsEQSpdjy5Odqq-WjjhBypX70C9lcR0Ts1mN3RzRthM5UNQ940aBcWR97IQPTTmLCQ"
+        },
+        {
+          "expect": "receipt_connection",
+          "node": {
+            "connected_ms": 0,
+            "media_bytes": 0
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDIiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.OWaJWrWLQqXV8nXZA3NFB42RVSTY8tObRXozTI4NhEa7MmL3dTzMlk07NPtiXp0ktnkGXU5AQWfg4xVKby3xCA"
+        }
+      ]
+    },
+    {
+      "description": "A second receipt within 5 s of the last accepted one is rate limited, before its signature is checked.",
+      "name": "too-often",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 1215000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.I7hM9Ps0x8G3EEiKef23AhejSPz8SN3NArjTniAszBKOdyOlEBEct9QOdT589Iml79GmUoiuj2YqnAp2yHVYBQ"
+        },
+        {
+          "expect": "rate_limited",
+          "node": {
+            "connected_ms": 24999,
+            "media_bytes": 1514940
+          },
+          "now_ms": 1798761624999,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoyNDg5OSwibWVkaWFfYnl0ZXMiOjE0OTk5NDB9.jSvA2mYRptxhQ6tZ0jQvTCM_LQBzqXhyKaph48SAiS5R2gIWcq8_G6HXs-eGRI_1qcrSMovuhv0TiLsLnja4Cw"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 25000,
+            "media_bytes": 1515000
+          },
+          "now_ms": 1798761625000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjoyNDkwMCwibWVkaWFfYnl0ZXMiOjE1MDAwMDB9.9KzWdxN4q00xQ-I8homvir0T-upxqnzWrhkkTV0FcqBbEtyNgSR7Dk7YosTCrn8hXL1Zeq6k9IAPyFZnHglmBA"
+        }
+      ]
+    },
+    {
+      "description": "A sequence or a total that goes back is stale.",
+      "name": "goes-back",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 1215000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6NSwiY29ubmVjdGVkX21zIjoxOTkwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMDB9.rCWsuylAcF-BC8ndpT34090TzIGfoHYOH8w1DmrtLROdkFsMBFAavr3dqtbGP-UTRL3ywwRjwmhcgmL9CQEbCQ"
+        },
+        {
+          "expect": "receipt_stale",
+          "node": {
+            "connected_ms": 40000,
+            "media_bytes": 2415000
+          },
+          "now_ms": 1798761640000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6NSwiY29ubmVjdGVkX21zIjozOTkwMCwibWVkaWFfYnl0ZXMiOjI0MDAwMDB9.qzHi1MYBuDA70F33hZsnmAjvZMrkJ-8nxeCNfawguyw9f2xlpmsdDKNbzoIKRlra-P2jrJdlsZAOtaGNlLvyAg"
+        },
+        {
+          "expect": "receipt_stale",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3615000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6NiwiY29ubmVjdGVkX21zIjoxMDAwMCwibWVkaWFfYnl0ZXMiOjM2MDAwMDB9.EiPCUhmbtAxFMuhX08RNegadGxSSf4ZkRtWbK-nP3lIR3lhomRzsBQpbvIMOSZvkVE_AITvEMia9TpO2k932DQ"
+        },
+        {
+          "expect": "receipt_stale",
+          "node": {
+            "connected_ms": 80000,
+            "media_bytes": 4815000
+          },
+          "now_ms": 1798761680000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6NywiY29ubmVjdGVkX21zIjo3OTkwMCwibWVkaWFfYnl0ZXMiOjEwMDB9.gb1ArSPRz4CIBWeKQh7ZgYZr5Rbzkmo-bVlonlr3HZrXy0ajUa8NivI-JA9YMsUNBWwvt_kr41y2-AgFt0yUCw"
+        }
+      ]
+    },
+    {
+      "description": "Bad receipts never push out good ones: they are refused and do not count for the 5 s.",
+      "name": "foreign-receipt",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "receipt_signature_invalid",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 1250000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoyMDAwMCwibWVkaWFfYnl0ZXMiOjEyNDAwMDB9.5imHWjggOXW1zBaM7gMTPzUcckVtNMMwz2qt_-AkDjvAx2FG9fZ7i_ATRbHU_7LcBKq_BrjW1PsyxDYdDayjCQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20500,
+            "media_bytes": 1245000
+          },
+          "now_ms": 1798761620500,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoyMDQwMCwibWVkaWFfYnl0ZXMiOjEyMzAwMDB9.XRrJCZV8TfpG1gWt5jzd1iXPDmWlcJdehLWh5lO4ZBpBwAr-Mm3LE3tmb_2fx90rbfq4c0JyZUs9yVK7TFcYBQ"
+        },
+        {
+          "expect": "receipt_connection",
+          "node": {
+            "connected_ms": 41000,
+            "media_bytes": 2475000
+          },
+          "now_ms": 1798761641000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfOFhOLXlTZHhlaUtkNjVESCIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.DscMRQh7B4DKpMgTEiKodsEQSpdjy5Odqq-WjjhBypX70C9lcR0Ts1mN3RzRthM5UNQ940aBcWR97IQPTTmLCQ"
+        }
+      ]
+    },
+    {
+      "description": "Bytes 40 % below what the node sent over a minute: mismatch; the first minute is too early to tell.",
+      "name": "hides-bytes",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 20000,
+            "media_bytes": 5000000
+          },
+          "now_ms": 1798761620000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoyMDAwMCwibWVkaWFfYnl0ZXMiOjMwMDAwMDB9.Q5hwBhgAtjoKFaj25-WUwQPCQS6pJNbXOa0ca4CAEpHjvqNoqpm5ScskyFpOmXS_DQ56s7x1F6lx1SWGU4vfBg"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 15000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjkwMDAwMDB9.lMLnWkEUHnymZiNvqSUpq3waNC1cNgkcXYtHNZFuw8x0azedULTHGr5F6XoeNSqQwN5qvKzO996W0H6ZHtkwCw"
+        }
+      ]
+    },
+    {
+      "description": "A large gap before the first minute is over is too early to tell; at 60 s it is a mismatch.",
+      "name": "window-too-young",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 59999,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761659999,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo1OTk5OSwibWVkaWFfYnl0ZXMiOjEwMDB9.VqYzU4-66DE2X9_SWdlFagflIwCJ4-PcX6WDDPFaDRtz2nMSpsR5lnvW1L14G0ICJYiFEZdXPmrTRAoZX21PAg"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 65000,
+            "media_bytes": 32000000
+          },
+          "now_ms": 1798761665000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjo2NTAwMCwibWVkaWFfYnl0ZXMiOjIwMDB9.c2hSrXg8h9ktbNIFAayiOp1gPn-Tk_efU2t0t3QVqiwDiLAnhqwgWKRkgaZ8jgOAeuBLuswLBHKnfOl6flvcAw"
+        }
+      ]
+    },
+    {
+      "description": "The first comparison comes at 60 s exactly.",
+      "name": "window-exactly-old-enough",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjEwMDB9.ElyllQXXjcH2niB__F-cIOIwE2PsEyYxPq1T5Zlq59rwBKbJZAY1hqoIh1ODPkGHnoGfuz-4-1W2pIMkd4OfBQ"
+        }
+      ]
+    },
+    {
+      "description": "Far below in share but less than 2 MB: accepted.",
+      "name": "low-rate",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 1900000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjEwMDAwfQ.4815LC2A5GKUfysJb-j36Eftu3azJR9UVEebf_RgSxlOsUCecRWROC10XSgHZ-XVZPEbfe_bGompkuZ1yid7Dg"
+        }
+      ]
+    },
+    {
+      "description": "Audio that hides its bytes stays under 2 MB in a minute, not over the connection.",
+      "name": "low-rate-over-time",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 480000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjB9.qvJ8Tka6IONelLCk80LeYIEZAMHXKr3GzhguB6ajG7DVS4Gip7nuLhcGZE3xZQ__t1RqKwmlYkU7Ope3mZkZCA"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 180000,
+            "media_bytes": 1440000
+          },
+          "now_ms": 1798761780000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoxODAwMDAsIm1lZGlhX2J5dGVzIjowfQ._sOP-CPAEtqSOwVGbs1i6LPIZ8L5QkwtIfr70TSNf7hN2MVQvuERwFF9q2rvlsMMpwCMTj4jsMO49p0l4zcSCQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 260000,
+            "media_bytes": 2080000
+          },
+          "now_ms": 1798761860000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjoyNjAwMDAsIm1lZGlhX2J5dGVzIjowfQ.od64kW5_o-vRCY1y-C8yxCPsxVDz4oMDxuLgboMpFulxoFXOEzKtYgWFiJ14oWq1uCYxRmru-EIJoVGOegJuBw"
+        }
+      ]
+    },
+    {
+      "description": "9 s hidden a minute stay under 10 s in a window, not over the connection.",
+      "name": "time-drifts",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 44000,
+            "media_bytes": 60000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjozNTAwMCwibWVkaWFfYnl0ZXMiOjYwMDAwfQ.Ca4jefgQY5FzkbfhUR42fknpv8PEw0u91IkeMl46JewTHDfAHIq5-7iuZaSLyyspLjoGwOnrmgVWbaduK3WSDg"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 88000,
+            "media_bytes": 120000
+          },
+          "now_ms": 1798761720000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjo3MDAwMCwibWVkaWFfYnl0ZXMiOjEyMDAwMH0.X4zTZvb1BNHODAMPKsYvJmpf7KmCAEBRRNS-BAo8-TJESrVLnqhcS_ER1VEvS9q2-aOCvKCtHd3E59VtrFDNDg"
+        }
+      ]
+    },
+    {
+      "description": "Exactly 2,000,000 bytes below is not a mismatch.",
+      "name": "bytes-floor",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjEwMDAwMDB9.qQhHoJZoCs9VNfTNNKmxdNy0O4XhGW72GsioRyDzOuqK4pfnuCwjOMGMgGCJQqG55LNHEsYlv10now-UiuaxBw"
+        }
+      ]
+    },
+    {
+      "description": "2,000,001 bytes and more than 20 % below is.",
+      "name": "bytes-above-floor",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjk5OTk5OX0.Mj0Ghr-npQqyW_skx-3u07_y2KAOajsG9O2mWrXSdCnR9rOmHtCVbEyF_v_ucA6Z6iiVMMtJ-rsgvmr1U0y2Ag"
+        }
+      ]
+    },
+    {
+      "description": "Exactly 20 % below is not a mismatch.",
+      "name": "bytes-share",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjI0MDAwMDAwfQ.FYMqA-tmTmFG5cdXP2NIKDPBXCp9TACNXMoemYmp0xvrg4a-gm6ruop3aGUo0pa2RL_dS4GBw-i2OYTJcHuHAA"
+        }
+      ]
+    },
+    {
+      "description": "One byte more is.",
+      "name": "bytes-above-share",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjIzOTk5OTk5fQ.xIa5uFdCFWICXV6nrOozi7tBn6uigmwDBSnLO4lZd35ha5vOcZV5wiu92HkIYYRoNSSzHc0BDwNeWQEcbY37Ag"
+        }
+      ]
+    },
+    {
+      "description": "Exactly 10,000 ms below is not a mismatch.",
+      "name": "time-floor",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 40000,
+            "media_bytes": 60000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjozMDAwMCwibWVkaWFfYnl0ZXMiOjYwMDAwfQ.kY2VFGul3dStw2-QoWykHy7uFBnq6Zyk81sBpKrz6QXLq-eV63Cnk2ZM4rvIfa6AjOYHJFRi5OYM021yuhoaDw"
+        }
+      ]
+    },
+    {
+      "description": "10,001 ms and more than 20 % below is.",
+      "name": "time-above-floor",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 40000,
+            "media_bytes": 60000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoyOTk5OSwibWVkaWFfYnl0ZXMiOjYwMDAwfQ.y450EQ4t2g6glTCBClOhANt_42TNsrc_TguPbcdFj9VkO_RrxBRQI6wVY2MgDcTXkJG9yu_h4pQODXX-yc3pBw"
+        }
+      ]
+    },
+    {
+      "description": "Exactly 20 % below is not a mismatch.",
+      "name": "time-share",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 60000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo0ODAwMCwibWVkaWFfYnl0ZXMiOjYwMDAwfQ.36wmqqx3jlmTD3-NfGwmdwL79_irm60693D3v6QRZ1z5bk1-tTGC3Y5bmJiJSWJXpirq0Z2cHgd6UnrBrqDiCg"
+        }
+      ]
+    },
+    {
+      "description": "One ms more is.",
+      "name": "time-above-share",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 60000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo0Nzk5OSwibWVkaWFfYnl0ZXMiOjYwMDAwfQ.xExAGYqGWlkdGiI4KDHnSJZn0IdstL264XvwVuhrsN9YKArdCSklpUQLZw_frkKMfvriBx15pCtwjuOxK1_XAw"
+        }
+      ]
+    },
+    {
+      "description": "15 % below (loss): accepted.",
+      "name": "lossy",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjI1NTAwMDAwfQ.3I0EHoZzZgxJKQUfUMivoA5Zwdno6hzu5Qkb0SdFja83UavrB6xtpWSQp6G_KlRl6fUiAfd2DCX5JWA1YHAQDw"
+        }
+      ]
+    },
+    {
+      "description": "Bytes right, connected time not signed: mismatch.",
+      "name": "hides-time",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3600000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxMDAwMCwibWVkaWFfYnl0ZXMiOjM2MDAwMDB9.c9RiQ3k5968rW6w2SZae4YsCwfmqBIm-uvm10g-RF0RizGOk6zWEGuGXwD1DElptKF5i767pbqXMD1y-RKrRAA"
+        }
+      ]
+    },
+    {
+      "description": "Right over the connection, no time signed over the last minute.",
+      "name": "time-stops-agreeing",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 600000,
+            "media_bytes": 600000
+          },
+          "now_ms": 1798762200000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMDAsIm1lZGlhX2J5dGVzIjo2MDAwMDB9.eVqpc6c6lJDb1luMr1sBlANHWxSwWRdxS3CuRerP02zFVUjuJEbE7YBMK_gHQ5nsN4PjpPWxjTxEN_3vvSPXBw"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 660000,
+            "media_bytes": 660000
+          },
+          "now_ms": 1798762260000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjo2MDA1MDAsIm1lZGlhX2J5dGVzIjo2NjAwMDB9.1CkTyUrqVKEtpML73yRn_j-s7rNxq7sHFjcxcx-b2ffzBFm7A4VsbcAVP61X9QbPvZOzjgkiI3IJtj9VZxXxCQ"
+        }
+      ]
+    },
+    {
+      "description": "Totals above what the node sent change nothing.",
+      "name": "claims-more",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 3600000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoxMjAwMDAsIm1lZGlhX2J5dGVzIjo5MDAwMDAwMH0.CJTmGyploYevr-2oZz8ecFnz93PsI3IihrYm218WCFwKnuvNMgrwhNJ0WM8-A0lrsuQ4DCgpcb5IN2ZKS5PABg"
+        }
+      ]
+    },
+    {
+      "description": "Below for a minute, then right again over the next one and over the connection.",
+      "name": "recovers",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 15000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjExMDAwMDAwfQ.u4ytyyoUUAAT_SFEdSGW45RenASdy3xpLpSHpUhd6dO7KnKRnq9Nko7UM3Ph_FT0p_DX79BAxBK7DIQgUx6xBQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 120000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761720000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoxMjAwMDAsIm1lZGlhX2J5dGVzIjoyNjAwMDAwMH0.OioA59U8ciS2r8cx1cH0dCt7nDMOQUsJWhDLFRy_RvMVDrp_-aQHyoZzFjlSm4BYO0_QZjYflZucxZGREwAIDg"
+        }
+      ]
+    },
+    {
+      "description": "Right again over a minute but not over the connection: still a mismatch.",
+      "name": "recovers-late",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 15000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjQwMDAwMDB9.lBfkXchOCd7V26qarxoZfItyYItulLmXG6NWfhzAWopfowojBO-WjDQctXTbf836Bv_d-hGZLqXyWnYb36S2Ag"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 120000,
+            "media_bytes": 30000000
+          },
+          "now_ms": 1798761720000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoxMjAwMDAsIm1lZGlhX2J5dGVzIjoxOTAwMDAwMH0.eW1Knwwj2AOUxQ2uPa9yUO2VH8NgdQxP3qDVQ-CneGXI9W4MsCsSQcR-vGO5cstihV1cRq1DMF9GIzHr458DCg"
+        }
+      ]
+    },
+    {
+      "description": "Right over the connection, below over the last minute.",
+      "name": "stops-agreeing",
+      "start_ms": 1798761600000,
+      "steps": [
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 60000,
+            "media_bytes": 60000000
+          },
+          "now_ms": 1798761660000,
+          "refusal": null,
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjYwMDAwMDAwfQ.__sryQGir5EfjXTWQsqEubLft4gCx_W7JDchiTU8npbEvXeJAl53grn9ucEm5pnCQDaqGxbpO5VT7KCT-GguDQ"
+        },
+        {
+          "expect": "accepted",
+          "node": {
+            "connected_ms": 120000,
+            "media_bytes": 63000000
+          },
+          "now_ms": 1798761720000,
+          "refusal": "receipt_mismatch",
+          "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MiwiY29ubmVjdGVkX21zIjoxMjAwMDAsIm1lZGlhX2J5dGVzIjo2MDAwMDAwMH0.EvpKbToaeW3HnbbV84gxVLbXo1Sz8Eb4oggDKvVjYYOtfebMvMXbHwVc3e91ntKOumwHU8bY22zPkxQ1N9fGDw"
+        }
+      ]
+    }
+  ],
+  "context": {
+    "identity": "user-42",
+    "kind": "human",
+    "nonce": "n0nce-subscribe-0001",
+    "now": 1798761600,
+    "role": "subscribe",
+    "session": "msn_test0000000000000000000000"
+  },
+  "description": "Receipt grants and delivery receipts (section 11.7). keys: Ed25519 seeds (hex) and public keys (base64url): grant keys rgk-1 and rgk-2 (the directory's), client and other (receipt keys). mint: minting `claims` with the grant key gives `grant` exactly. grants: verifyReceiptGrant / VerifyReceiptGrant against `context` (its fields replaced by the case's) and both grant keys gives `ok` or the error code; now null skips the expiry. sign: canonicalising `receipt` gives `signing_input`; its Ed25519 signature by the client key verifies in `value` (a deterministic Ed25519, RFC 8032, produces `value` exactly; Apple CryptoKit signs with randomness, so it verifies `value` and its own signature instead). receipts: verifyReceipt / VerifyReceipt of `value` with the client's key and `binding` is refused with `expect`. connections: a node's ReceiptConnection started at start_ms; each step accepts `value` at now_ms with the node's own totals (expect: accepted, duplicate or the error code; absent: no receipt) and `refusal` is what enforcement would do then (receipt_missing, receipt_mismatch or null). client_bytes: a WebRTC client's media bytes from its RTP statistics. wire_errors: receiptWireError / ReceiptWireError, what a node answers for a refused receipt. client_totals: RtcClientMediaTotal / RTCClientMediaTotal over successive readings, the total a receipt signs: it never goes down when a stream disappears or restarts. SDKs need keys, sign, client_bytes and client_totals; nodes and Core everything.",
+  "grants": [
+    {
+      "description": "The grant of the subscribe token.",
+      "expect": "ok",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "subscriber"
+    },
+    {
+      "context": {
+        "identity": "speaker:\"7\"\\",
+        "kind": "bot",
+        "nonce": "n0nce-publish-00002",
+        "role": "publish"
+      },
+      "description": "A bot that publishes, signed by the second grant key; its identity needs JSON escapes.",
+      "expect": "ok",
+      "grant": "brg1.eyJraWQiOiJyZ2stMiIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXB1Ymxpc2gtMDAwMDIiLCJpZGVudGl0eSI6InNwZWFrZXI6XCI3XCJcXCIsInJvbGUiOiJwdWJsaXNoIiwia2luZCI6ImJvdCIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.jqILn1JqopE9-2xCUZ2cHctq_TvSfuX3RFSj3U_RgiAnokn-gdcWb6J9V4pJ6G9XlC76DhIeW_eyIE9x3QZ3AQ",
+      "name": "bot-second-key"
+    },
+    {
+      "context": {
+        "now": 1798764959
+      },
+      "description": "59 s after exp: still accepted (60 s of skew).",
+      "expect": "ok",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "skew-after-expiry"
+    },
+    {
+      "context": {
+        "now": 1798764960
+      },
+      "description": "exp + 60 s.",
+      "expect": "receipt_grant_expired",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "expired"
+    },
+    {
+      "context": {
+        "now": 1798761239
+      },
+      "description": "More than 60 s before iat.",
+      "expect": "receipt_grant_expired",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "not-yet"
+    },
+    {
+      "context": {
+        "now": null
+      },
+      "description": "Presented again for a connection already admitted (now null): the expiry is not checked.",
+      "expect": "ok",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "expired-but-admitted"
+    },
+    {
+      "context": {
+        "nonce": "n0nce-subscribe-0002"
+      },
+      "description": "Someone else's grant beside one's own token.",
+      "expect": "receipt_grant_mismatch",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "other-nonce"
+    },
+    {
+      "context": {
+        "identity": "user-43"
+      },
+      "description": "The token names another identity.",
+      "expect": "receipt_grant_mismatch",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "other-identity"
+    },
+    {
+      "context": {
+        "role": "publish"
+      },
+      "description": "The token has another role.",
+      "expect": "receipt_grant_mismatch",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "other-role"
+    },
+    {
+      "context": {
+        "kind": "bot"
+      },
+      "description": "The token has another kind.",
+      "expect": "receipt_grant_mismatch",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "other-kind"
+    },
+    {
+      "context": {
+        "session": "msn_other000000000000000000000"
+      },
+      "description": "The grant of another session.",
+      "expect": "receipt_grant_mismatch",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "other-session"
+    },
+    {
+      "description": "One bit of the signature.",
+      "expect": "receipt_grant_signature_invalid",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PPwdM1u-zMYkDWHCAdlBg",
+      "name": "signature-tampered"
+    },
+    {
+      "description": "Signed by the receipt key instead of the grant key.",
+      "expect": "receipt_grant_signature_invalid",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.KlDqIij8VUB6OKVtp7y0RqZ2-uicuL3gPVqS_I0czFUqoPIJirsDjx6TY2u7sfPZ609lznCJ_ROG7pFPnTRcAQ",
+      "name": "signed-by-the-client"
+    },
+    {
+      "description": "A grant key the view does not list.",
+      "expect": "receipt_grant_key_unknown",
+      "grant": "brg1.eyJraWQiOiJyZ2stOSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.I9ZHw8wAt-rvX5-pKlYzCbtSDGz4orX7_QcgnLWNi-qiFPiyX1wd3eAi81Foh9SMFNLPZOHTh32TatcPFWObCA",
+      "name": "unknown-key"
+    },
+    {
+      "description": "Another key order: one form only.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2lkIjoicmdrLTEiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.W8hlA8Vze6LbrbzjR5Om8x1LHlk_9bOFmu82TNl4rsmd5_1Jpl1WDuJI_bdBAm8xg_s7jSmsokZMQA2YVa4fAA",
+      "name": "not-canonical"
+    },
+    {
+      "description": "Claims are strict.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJzY29wZSI6ImFsbCIsImtleSI6IlQ0bDJGMXE5UUFhVTZQeTBybURPZV9UT205V3ViVEk0UWlFRGx0d24tT00ifQ.kQrxbIqpeIRM7HiTBHQAKUdGVSxnRhnI5KoiTbp0caQ9r2zdX0Uf9A21B9lqBUo5Mmc9MH6WOmEw0oqCM1jjBQ",
+      "name": "unknown-claim"
+    },
+    {
+      "description": "The receipt key is 32 bytes.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJBQUFBIn0.WPwJ9sNdpOlKhp7eWyBAhpHk5_6n50oGCXkDnSWH8KXoMvl4J3dMQnbkNO847ioJLrHpJ8B89adrG08CA76MAg",
+      "name": "short-key"
+    },
+    {
+      "description": "exp - iat of 24 h, the most a token has.",
+      "expect": "ok",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4ODQ3NzAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.komy8Pg8JZEJE2sxVK_gV8NlS-hqQKeLFTpv4m8OEIMLiSfHW1mpd4KGmanoyXHvJviT3nTypRTZoxGGSNvdDw",
+      "name": "longest-lifetime"
+    },
+    {
+      "description": "exp is after iat.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzYxMzAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0._iBXBcT1tR7Z_BG3eXKfxFDjA5EckZn42E8SV6LHLvoicww3nKTsoFBx5zW9ja73YFxh1OqOlGXOiYFpTU35BA",
+      "name": "no-lifetime"
+    },
+    {
+      "context": {
+        "now": 1798761240
+      },
+      "description": "60 s before iat: accepted.",
+      "expect": "ok",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "skew-before-iat"
+    },
+    {
+      "description": "exp - iat above 24 h.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4ODQ3NzAxLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.LMz-9D4EcbVV9LUXWcZwO93MGcsGQSsMA9aiphQ91ASrj_o_zbckTIDMl_dj6zB_aanbH-6UjtD5tsLxVIt0AA",
+      "name": "lifetime-too-long"
+    },
+    {
+      "description": "Text after the payload.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn19.3unnvth30otkmv7RRgHgfcuRA3QztpQQkUdBlwTqG47-sOahV8dMqhVfcQg1EXr2-RPab5pYbroUq7QSmMq0CQ",
+      "name": "trailing-brace"
+    },
+    {
+      "description": "A media token is not a grant.",
+      "expect": "receipt_grant_malformed",
+      "grant": "bmt1.eyJhdWQiOiJiZWFtLW1lZGlhIiwia2lkIjoidGVzdC1rMSIsInByb2plY3QiOiJtcHJqX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwic2Vzc2lvbiI6Im1zbl90ZXN0MDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInJvbGUiOiJzdWJzY3JpYmUiLCJpZGVudGl0eSI6InVzZXItNDIiLCJpYXQiOjE3OTg3NjEzMDAsImV4cCI6MTc5ODc2NDkwMCwibm9uY2UiOiJuMG5jZS1zdWJzY3JpYmUtMDAwMSJ9.QOSDN7bbVSM91iYHF4GLM3R4ZuRq-H4AQQYhrePPtzcuCTPT-VSR4XJXfv77pdvwpmTbYqT1BS6opc3LL6sVAA",
+      "name": "a-token"
+    },
+    {
+      "description": "More than 1,024 characters, refused before anything else.",
+      "expect": "receipt_grant_malformed",
+      "grant": "brg1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "name": "oversize"
+    }
+  ],
+  "keys": {
+    "client": {
+      "public_key": "T4l2F1q9QAaU6Py0rmDOe_TOm9WubTI4QiEDltwn-OM",
+      "seed": "70db8061f02774b441d554485bdda97f23789ccbbe53979cc30e65eb7697d75b"
+    },
+    "grant": [
+      {
+        "kid": "rgk-1",
+        "public_key": "PsonoaAu8wnptTjfkQu8YVM9IDZVJWc7vWyag4hytrA",
+        "seed": "2347d464dcea51b9c56e0bae9fbbe3b1015cc9f44194412de8a712962557bb49"
+      },
+      {
+        "kid": "rgk-2",
+        "public_key": "23aND2BiF-16TSnTc1qHwke9z-COs7KZ2w6PEUJbD6U",
+        "seed": "4c66f8bc66982982a1f6ebf439d82bbd111ea1c6414c709551c87eda014d7b18"
+      }
+    ],
+    "other": {
+      "public_key": "VoccR_cI5DbpySYKm0jbMRtBDT_D3SUd5alLSfG9B80",
+      "seed": "edf770b77d16d4b844281b0ff2aadc6ade0269266c1b1f75be42aa13b1e64752"
+    }
+  },
+  "mint": [
+    {
+      "claims": {
+        "kid": "rgk-1",
+        "session": "msn_test0000000000000000000000",
+        "nonce": "n0nce-subscribe-0001",
+        "identity": "user-42",
+        "role": "subscribe",
+        "kind": "human",
+        "iat": 1798761300,
+        "exp": 1798764900,
+        "key": "T4l2F1q9QAaU6Py0rmDOe_TOm9WubTI4QiEDltwn-OM"
+      },
+      "grant": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg",
+      "name": "subscriber"
+    },
+    {
+      "claims": {
+        "kid": "rgk-2",
+        "session": "msn_test0000000000000000000000",
+        "nonce": "n0nce-publish-00002",
+        "identity": "speaker:\"7\"\\",
+        "role": "publish",
+        "kind": "bot",
+        "iat": 1798761300,
+        "exp": 1798764900,
+        "key": "T4l2F1q9QAaU6Py0rmDOe_TOm9WubTI4QiEDltwn-OM"
+      },
+      "grant": "brg1.eyJraWQiOiJyZ2stMiIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXB1Ymxpc2gtMDAwMDIiLCJpZGVudGl0eSI6InNwZWFrZXI6XCI3XCJcXCIsInJvbGUiOiJwdWJsaXNoIiwia2luZCI6ImJvdCIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.jqILn1JqopE9-2xCUZ2cHctq_TvSfuX3RFSj3U_RgiAnokn-gdcWb6J9V4pJ6G9XlC76DhIeW_eyIE9x3QZ3AQ",
+      "name": "bot-second-key"
+    }
+  ],
+  "receipts": [
+    {
+      "description": "Replayed on another connection.",
+      "expect": "receipt_connection",
+      "name": "other-connection",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfOFhOLXlTZHhlaUtkNjVESCIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.DscMRQh7B4DKpMgTEiKodsEQSpdjy5Odqq-WjjhBypX70C9lcR0Ts1mN3RzRthM5UNQ940aBcWR97IQPTTmLCQ"
+    },
+    {
+      "description": "Replayed on another node.",
+      "expect": "receipt_connection",
+      "name": "other-node",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InJlbGF5LXdldXItMSIsImNvbm5lY3Rpb24iOiJjXzVXcTBtWWIxa1QzeFo4YVIiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwic2VxdWVuY2UiOjMsImNvbm5lY3RlZF9tcyI6NjAwMDAsIm1lZGlhX2J5dGVzIjozNzQxMjAwfQ.qXg4IoqJNlBSkHcmJeKEGCJpmBNP7Mb5gaWwO9xrSaW_q123GF9BxICE32ko_3aJcOjFr63TZJGtbSEPTFAPBA"
+    },
+    {
+      "description": "Replayed in another session.",
+      "expect": "receipt_connection",
+      "name": "other-session",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX290aGVyMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.A_us4YdRc6e2j8XXYLlUvKrtqfXHRqMX679BV1noQ3OSTkGJfrgoT68sBtTIPzEOtaeoGIPtH1YFP24qUNDECA"
+    },
+    {
+      "description": "Another viewer's receipt.",
+      "expect": "receipt_connection",
+      "name": "other-nonce",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDIiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.OWaJWrWLQqXV8nXZA3NFB42RVSTY8tObRXozTI4NhEa7MmL3dTzMlk07NPtiXp0ktnkGXU5AQWfg4xVKby3xCA"
+    },
+    {
+      "description": "Signed by another key.",
+      "expect": "receipt_signature_invalid",
+      "name": "other-key",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.hTCzpZIyd59LZKKa8m6W69WgCLD7ALo-fr-6VBkDnJRZ_k0RUHO0T2pwhiRdMibzip-tkcTEyj5VvVzIo3ZuAQ"
+    },
+    {
+      "description": "One bit of the signature.",
+      "expect": "receipt_signature_invalid",
+      "name": "signature-tampered",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.nujwAwfNJSg1ed7lek3TKNOqD7t6bWfFXJbFZMr5Zy_WrmcEpWtCXq6MqTnmqMSRdWERRYdvJQtTubUR_nLoDw"
+    },
+    {
+      "description": "Totals changed after signing.",
+      "expect": "receipt_signature_invalid",
+      "name": "bytes-changed",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDF9.nujwAwfNJSg1ed7lek3TKNOqD7t6bWfFXJbFZMr5Zy_WrmcEpWtCXq6MqTnmqMSRdWDRRYdvJQtTubUR_nLoDw"
+    },
+    {
+      "description": "Sequences start at 1.",
+      "expect": "receipt_malformed",
+      "name": "sequence-zero",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MCwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.ewG3fryNGurPlWNRmt2dxLxkwIYWn-HeuP8M0cMs_qytnVMdDy186RGr97S_FCwsnCaub3wMNBF2GFRx_CqHCg"
+    },
+    {
+      "description": "Totals are integers.",
+      "expect": "receipt_malformed",
+      "name": "fraction",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMC41LCJtZWRpYV9ieXRlcyI6Mzc0MTIwMH0.-pZJRJfMtxIseYWn366TaHUn20XRU6aLfZqW8pYedUfe65Zw0OqnVvnFaHj0FTey_vF7PCW9Dnte7A91WcR7CQ"
+    },
+    {
+      "description": "One form only: plain integers.",
+      "expect": "receipt_malformed",
+      "name": "exponent",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2ZTQsIm1lZGlhX2J5dGVzIjozNzQxMjAwfQ.eRYXs--taAitcBqY23AnF8SWGWBGhju-FgkxLWHVLZwDEGEv7wdKQsYJjNeExN5wH4i_6pvsymX5jioe6vUmBQ"
+    },
+    {
+      "description": "One form only: compact JSON.",
+      "expect": "receipt_malformed",
+      "name": "whitespace",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwgIm5vZGUiOiJzZnUtMSIsImNvbm5lY3Rpb24iOiJjXzVXcTBtWWIxa1QzeFo4YVIiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwic2VxdWVuY2UiOjMsImNvbm5lY3RlZF9tcyI6NjAwMDAsIm1lZGlhX2J5dGVzIjozNzQxMjAwfQ.f_b65qtQWkm6bQqfy1KFvFcwgtAwLaXEfll3s4rdBoWrlEWu9gXLenN8mHlO_3YhX2S8UHXr5xGJT9K4CYUeBg"
+    },
+    {
+      "description": "Text after the payload.",
+      "expect": "receipt_malformed",
+      "name": "trailing-brace",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9fQ.pCY1DYBSzxWm46ufIVkaC_BMCZDFRmtbcugglLkYhuQK4OcJ_R2Hzm8WLPmt879Vg08l8yVkSNgNnNSY7dRpCQ"
+    },
+    {
+      "description": "One form only: plain integers.",
+      "expect": "receipt_malformed",
+      "name": "integer-fraction",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMC4wLCJtZWRpYV9ieXRlcyI6Mzc0MTIwMH0.vFnf44Ww2eimOabOgfm_mDgDxTqnY1TgD7-laIRmdriTaV8tfOwTHVMnm4QZ4bIYXGJJhNyBQzWHmZ7piOAcBQ"
+    },
+    {
+      "description": "Payloads are strict.",
+      "expect": "receipt_malformed",
+      "name": "unknown-field",
+      "value": "bmr1.eyJ2IjoxLCJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.Qw-c26EazJ2n31ugr32ouXiZ5f12ADFKeaWkRKFSZ42iwV0PArGPc_czISfg2GCyNKPP_9_8sIkuUr3JmJ57Dg"
+    },
+    {
+      "description": "A connection id is random.",
+      "expect": "receipt_malformed",
+      "name": "counter-connection",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfMDAwMDAxIiwibm9uY2UiOiJuMG5jZS1zdWJzY3JpYmUtMDAwMSIsInNlcXVlbmNlIjozLCJjb25uZWN0ZWRfbXMiOjYwMDAwLCJtZWRpYV9ieXRlcyI6Mzc0MTIwMH0.lJPcbzAtE-Pe_kRVHIoqsV-G_vp7pbl7YW-zG7CHyzfawh1BSBpIoU-n4mYPzBZw9E5ZGCaz4NqkDOmnDoVwAA"
+    },
+    {
+      "description": "Base64url padding.",
+      "expect": "receipt_malformed",
+      "name": "padded",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.nujwAwfNJSg1ed7lek3TKNOqD7t6bWfFXJbFZMr5Zy_WrmcEpWtCXq6MqTnmqMSRdWDRRYdvJQtTubUR_nLoDw="
+    },
+    {
+      "description": "A grant is not a receipt.",
+      "expect": "receipt_malformed",
+      "name": "grant-as-receipt",
+      "value": "brg1.eyJraWQiOiJyZ2stMSIsInNlc3Npb24iOiJtc25fdGVzdDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJub25jZSI6Im4wbmNlLXN1YnNjcmliZS0wMDAxIiwiaWRlbnRpdHkiOiJ1c2VyLTQyIiwicm9sZSI6InN1YnNjcmliZSIsImtpbmQiOiJodW1hbiIsImlhdCI6MTc5ODc2MTMwMCwiZXhwIjoxNzk4NzY0OTAwLCJrZXkiOiJUNGwyRjFxOVFBYVU2UHkwcm1ET2VfVE9tOVd1YlRJNFFpRURsdHduLU9NIn0.aeFxCNPwY3JfCn3HWUCdTgbQ46YWv5B_Of3rVH5jlKlriIvwuejVfKvSeruzNa5h1PQwdM1u-zMYkDWHCAdlBg"
+    },
+    {
+      "description": "More than 640 characters, refused before anything else.",
+      "expect": "receipt_malformed",
+      "name": "oversize",
+      "value": "bmr1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  ],
+  "schema": "beam-media-receipt/v1",
+  "sign": [
+    {
+      "description": "The third receipt of a subscriber.",
+      "name": "subscriber",
+      "receipt": {
+        "session": "msn_test0000000000000000000000",
+        "node": "sfu-1",
+        "connection": "c_5Wq0mYb1kT3xZ8aR",
+        "nonce": "n0nce-subscribe-0001",
+        "sequence": 3,
+        "connected_ms": 60000,
+        "media_bytes": 3741200
+      },
+      "signing_input": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MywiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NDEyMDB9.nujwAwfNJSg1ed7lek3TKNOqD7t6bWfFXJbFZMr5Zy_WrmcEpWtCXq6MqTnmqMSRdWDRRYdvJQtTubUR_nLoDw"
+    },
+    {
+      "description": "The first receipt, 20 s in.",
+      "name": "first",
+      "receipt": {
+        "session": "msn_test0000000000000000000000",
+        "node": "sfu-1",
+        "connection": "c_5Wq0mYb1kT3xZ8aR",
+        "nonce": "n0nce-subscribe-0001",
+        "sequence": 1,
+        "connected_ms": 20000,
+        "media_bytes": 1240000
+      },
+      "signing_input": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoyMDAwMCwibWVkaWFfYnl0ZXMiOjEyNDAwMDB9",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjoyMDAwMCwibWVkaWFfYnl0ZXMiOjEyNDAwMDB9.AIBOFxA6wQe0T2qBY9LsbRXyf8L648lfBKW0Nm2Lrr0jEXBeuASdvXUlOrs3b7zqCgMm7SVOPbg3Oc9gg1XEDA"
+    },
+    {
+      "description": "A publisher's event connection: connected time, no bytes.",
+      "name": "event-only",
+      "receipt": {
+        "session": "msn_test0000000000000000000000",
+        "node": "sfu-1",
+        "connection": "c_5Wq0mYb1kT3xZ8aR",
+        "nonce": "n0nce-subscribe-0001",
+        "sequence": 1,
+        "connected_ms": 0,
+        "media_bytes": 0
+      },
+      "signing_input": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjowLCJtZWRpYV9ieXRlcyI6MH0",
+      "value": "bmr1.eyJzZXNzaW9uIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZSI6InNmdS0xIiwiY29ubmVjdGlvbiI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsIm5vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJzZXF1ZW5jZSI6MSwiY29ubmVjdGVkX21zIjowLCJtZWRpYV9ieXRlcyI6MH0.xNniPDFiiIyXLdUvzNmXbJ8_Tu7JKXJ23ci8F35-OVuNFA5a-5UcNW1YTZlG91NE0gyv__hNxse_HXkNKitCDg"
+    }
+  ],
+  "wire_errors": [
+    {
+      "code": "receipt_malformed",
+      "wire": "receipt_invalid"
+    },
+    {
+      "code": "receipt_connection",
+      "wire": "receipt_connection"
+    },
+    {
+      "code": "receipt_stale",
+      "wire": "receipt_invalid"
+    },
+    {
+      "code": "rate_limited",
+      "wire": "rate_limited"
+    },
+    {
+      "code": "receipt_signature_invalid",
+      "wire": "receipt_invalid"
+    }
+  ]
+}

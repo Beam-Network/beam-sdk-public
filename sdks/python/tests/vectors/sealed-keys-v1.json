@@ -1,0 +1,178 @@
+{
+  "schema": "beam-media-sealed-keys/v1 test vectors (docs/media-bots.md)",
+  "seal_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+  "public_key": "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw",
+  "session_id": "msn_test0000000000000000000000",
+  "cases": [
+    {
+      "name": "two epochs",
+      "ephemeral": "4040404040404040404040404040404040404040404040404040404040404040",
+      "now_ms": 1798761660000,
+      "epochs": {
+        "current_epoch": 7,
+        "keys": [
+          {
+            "epoch": 7,
+            "base_key": "00112233445566778899aabbccddeeff"
+          },
+          {
+            "epoch": 6,
+            "base_key": "ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "sealed_at_ms": 1798761600000
+      },
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZM"
+      },
+      "keys": {
+        "schema_version": "beam-media-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "cipher_suite": 4,
+        "sender_index": 1,
+        "sender_slot": 42,
+        "current_epoch": 7,
+        "keys": [
+          {
+            "epoch": 7,
+            "base_key": "00112233445566778899aabbccddeeff"
+          },
+          {
+            "epoch": 6,
+            "base_key": "ffeeddccbbaa99887766554433221100"
+          }
+        ],
+        "refresh_after_ms": 2000
+      }
+    },
+    {
+      "name": "first epoch",
+      "ephemeral": "4141414141414141414141414141414141414141414141414141414141414141",
+      "now_ms": 1798761660000,
+      "epochs": {
+        "current_epoch": 1,
+        "keys": [
+          {
+            "epoch": 1,
+            "base_key": "0123456789abcdef0123456789abcdef"
+          }
+        ],
+        "sealed_at_ms": 1798761600000
+      },
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "ehpOcJvwhaxJSroEabmx7aCrH3ixaqu3n_7akGI-hSLEXzon2TXNbnKRCR6KV4X_MQrQ1iToLK57CxvYD8b41vGdhpErME5tm2zzumxIYJvUwmLL8nzJQfMjvw3tX5DjGhnCKWDW7tEkg_3JD9wQzap_9XkJwPb3bZSQn_LJVsqt6WKe-qlSZDsR2JA4R6Dg4oQ6UHIY4HDi3NypzK-70vNyvw"
+      },
+      "keys": {
+        "schema_version": "beam-media-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "cipher_suite": 4,
+        "sender_index": 1,
+        "sender_slot": 42,
+        "current_epoch": 1,
+        "keys": [
+          {
+            "epoch": 1,
+            "base_key": "0123456789abcdef0123456789abcdef"
+          }
+        ],
+        "refresh_after_ms": 2000
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "another seal key",
+      "seal_key": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+      "session_id": "msn_test0000000000000000000000",
+      "now_ms": 1798761600000,
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZM"
+      }
+    },
+    {
+      "name": "another session",
+      "seal_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "session_id": "msn_test0000000000000000000001",
+      "now_ms": 1798761600000,
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000001",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZM"
+      }
+    },
+    {
+      "name": "tampered",
+      "seal_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "session_id": "msn_test0000000000000000000000",
+      "now_ms": 1798761600000,
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZI"
+      }
+    },
+    {
+      "name": "schema",
+      "seal_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "session_id": "msn_test0000000000000000000000",
+      "now_ms": 1798761600000,
+      "document": {
+        "schema_version": "beam-media-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZM"
+      }
+    },
+    {
+      "name": "sealed too long ago",
+      "seal_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "session_id": "msn_test0000000000000000000000",
+      "now_ms": 1798762260000,
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZM"
+      }
+    },
+    {
+      "name": "sealed in the future",
+      "seal_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "session_id": "msn_test0000000000000000000000",
+      "now_ms": 1798760940000,
+      "document": {
+        "schema_version": "beam-media-sealed-keys/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "sender_index": 1,
+        "sender_slot": 42,
+        "refresh_after_ms": 2000,
+        "sealed": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhDT8uaz6Tca9tY9rh5KMxFTfebmGLRcMmMhfscYAw5m0I6kOyTwgo9J-488qgdENnK90F-9WcNno1wNoKKkBohh8wkiBWIs8Vf5r_TM-Xrye_pJqZobe1j2uY6ui1eBixRHrpyF9qQDfQ7d5ANY-_b5U3iGZm2GeyThI1n7XSIBcrtyXAAPdIXzvCMFhtcpsWVHaI5M4ECI01BcSYcTezpEAHSg-BdKqLBv4MHleqICHwsVhjOqfyRLpcseFZM"
+      }
+    }
+  ]
+}

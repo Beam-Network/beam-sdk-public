@@ -14,7 +14,7 @@ export function makeToken(claims: Partial<BeamTokenClaims> = {}): string {
     v: 1,
     iss: "test-broker",
     aud: "beam-web-sdk",
-    scopes: ["rooms:create"],
+    scopes: ["transfers:create"],
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + 120,
     jti: "test-jti",

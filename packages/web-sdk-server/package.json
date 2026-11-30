@@ -1,7 +1,7 @@
 {
   "name": "@beam-network/web-sdk-server",
-  "version": "0.1.0",
-  "description": "Server-side token broker for @beam-network/web-sdk. Mints short-lived scoped browser tokens and proxies the Beam control plane.",
+  "version": "0.2.0",
+  "description": "Server-side SDK for Beam: the token broker of @beam-network/web-sdk, and media (beam-media-token/v1 minting, Media API client, webhook verification, customer SFrame key documents).",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -29,12 +29,25 @@
         "default": "./dist/adapters/express.cjs"
       }
     },
+    "./media": {
+      "import": {
+        "types": "./dist/media.d.ts",
+        "default": "./dist/media.js"
+      },
+      "require": {
+        "types": "./dist/media.d.cts",
+        "default": "./dist/media.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "typesVersions": {
     "*": {
       "adapters/express": [
         "./dist/adapters/express.d.ts"
+      ],
+      "media": [
+        "./dist/media.d.ts"
       ]
     }
   },
@@ -49,9 +62,10 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "npm run check:vectors && vitest run",
     "test:watch": "vitest",
-    "package:check": "publint && attw --pack . --profile node16"
+    "package:check": "publint && attw --pack . --profile node16",
+    "check:vectors": "node --import tsx src/contracts/cli/check-vectors.ts test/vectors/media"
   },
   "peerDependencies": {
     "@beam-network/sdk": ">=0.6.0"
@@ -67,7 +81,10 @@
     "token",
     "broker",
     "sdk",
-    "server"
+    "server",
+    "media",
+    "webrtc",
+    "webhooks"
   ],
   "repository": {
     "type": "git",
@@ -82,7 +99,11 @@
     "@types/node": "^22.10.5",
     "publint": "^0.3.2",
     "tsup": "^8.3.5",
+    "tsx": "^4.23.15",
     "typescript": "^5.7.3",
     "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "zod": "^3.25.76"
   }
 }

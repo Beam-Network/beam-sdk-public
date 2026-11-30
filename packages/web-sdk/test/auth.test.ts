@@ -7,8 +7,8 @@ import { makeToken, stubFetch } from "./helpers.js";
 
 describe("token decoding", () => {
   it("reads claims out of a bwt1 token", () => {
-    const token = makeToken({ sub: "user-7", scopes: ["rooms:join"] });
-    expect(decodeTokenClaims(token)).toMatchObject({ sub: "user-7", scopes: ["rooms:join"] });
+    const token = makeToken({ sub: "user-7", scopes: ["transfers:read"] });
+    expect(decodeTokenClaims(token)).toMatchObject({ sub: "user-7", scopes: ["transfers:read"] });
   });
 
   it("returns undefined for an opaque token rather than throwing", () => {
@@ -121,14 +121,14 @@ describe("minters", () => {
     const { fetch, requests } = stubFetch({ "/token": { body: { access_token: makeToken(), expires_in: 120 } } });
     const mint = clientKeyMinter("https://api.test/token", "bm_pub_abc", {
       fetch,
-      scopes: ["rooms:create"],
+      scopes: ["transfers:create"],
       subject: "user-7",
     });
 
     await mint({});
 
     const body = JSON.parse(requests[0]?.body ?? "{}") as Record<string, unknown>;
-    expect(body).toMatchObject({ client_key: "bm_pub_abc", scopes: ["rooms:create"], subject: "user-7" });
+    expect(body).toMatchObject({ client_key: "bm_pub_abc", scopes: ["transfers:create"], subject: "user-7" });
   });
 
   it("brokerMinter sends requested scopes and keeps same-origin credentials", async () => {
@@ -142,11 +142,11 @@ describe("minters", () => {
 
   it("brokerMinter surfaces the server's error message", async () => {
     const { fetch } = stubFetch({
-      "/api/beam/token": { status: 403, body: { error_description: "user lacks the rooms:create permission" } },
+      "/api/beam/token": { status: 403, body: { error_description: "user lacks the transfers:create permission" } },
     });
     const mint = brokerMinter("/api/beam/token", { fetch });
 
-    await expect(mint({})).rejects.toThrow(/user lacks the rooms:create permission/);
+    await expect(mint({})).rejects.toThrow(/user lacks the transfers:create permission/);
   });
 
   it("callbackMinter accepts a bare string", async () => {

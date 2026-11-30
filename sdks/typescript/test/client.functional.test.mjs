@@ -4,12 +4,18 @@ import test from "node:test";
 import { decode, encode } from "@msgpack/msgpack";
 
 import {
+  ApiKeyInvalidError,
   BEAM_DEFAULT_MULTIPART_CONTROL_CONCURRENCY,
   BeamClient,
   BeamProviderTransferError,
   BeamRouteRecoveryPendingError,
   BeamStorageAccessError,
   BeamTransferFailedError,
+  BillingAccountNotLinkedError,
+  InsufficientCreditsError,
+  LifecycleRequestError,
+  PermissionRequiredError,
+  signedUrlLifetimeSeconds,
   transferFailedError
 } from "../dist/index.js";
 import { multipartPartNumber } from "../dist/multipart-limits.js";
@@ -19,6 +25,45 @@ import {
   buildConnectionOptions,
   isRecoverableRouteStreamError
 } from "../dist/nats-control.js";
+
+test("source discovery reads at most 32 sources at once", async () => {
+  let activeHeads = 0;
+  let maxActiveHeads = 0;
+  let heads = 0;
+  const server = http.createServer((request, response) => {
+    if (request.method !== "HEAD") {
+      response.statusCode = 404;
+      response.end("not found");
+      return;
+    }
+    activeHeads += 1;
+    heads += 1;
+    maxActiveHeads = Math.max(maxActiveHeads, activeHeads);
+    setTimeout(() => {
+      activeHeads -= 1;
+      response.statusCode = 200;
+      response.setHeader("Content-Length", "8");
+      response.setHeader("ETag", "\"source\"");
+      response.end();
+    }, 10);
+  });
+  await listen(server);
+  try {
+    const client = new BeamClient({ apiKey: "b1m_test", natsUrl: "nats://127.0.0.1:4222" });
+    client.control = new Proxy({}, { get: () => () => { throw new Error("discovery finished"); } });
+    const credentials = { access_key_id: "ak", secret_access_key: "sk", endpoint_url: `http://127.0.0.1:${server.address().port}` };
+    await assert.rejects(client.createTransfer({
+      sources: Array.from({ length: 100 }, (_, index) => ({ provider: "r2", bucket: "source", key: `input-${index}.bin`, ...credentials })),
+      destinations: [{ provider: "r2", bucket: "destination", key: "output/", ...credentials }],
+      signedUrlFlow: "signed_url",
+      distribute: false
+    }), /discovery finished/);
+    assert.equal(heads, 100);
+    assert.equal(maxActiveHeads, 32);
+  } finally {
+    server.close();
+  }
+});
 
 test("route messages default to an 8 MiB encoded payload guard", () => {
   assert.equal(BEAM_DEFAULT_MAX_PAYLOAD_BYTES, 8 * 1024 * 1024);
@@ -42,6 +87,26 @@ test("integrity grant failures remain visible without exposing signed URLs", asy
   } finally {
     await client.close();
   }
+});
+
+test("a route batch within the target is compacted once", () => {
+  const control = new BeamTransferControl({ apiKey: "beam_test", natsUrl: "nats://127.0.0.1:4222" });
+  let reads = 0;
+  const routes = Array.from({ length: 64 }, (_, index) => ({
+    source_id: "src_0",
+    destination_id: "dest_0",
+    chunk_index: index,
+    source_url: `https://storage.example/source/${index}`,
+    get dest_url() {
+      if (index === 0) reads += 1;
+      return `https://storage.example/destination/${index}`;
+    },
+    source_offset: index * 1024,
+    chunk_size: 1024
+  }));
+
+  assert.deepEqual(control.splitRoutesForPayload("transfer.route_stream.batch", {}, routes).map((batch) => batch.length), [64]);
+  assert.equal(reads, 1);
 });
 
 test("route splitting targets 4 MiB while honoring encoded guards and oversized routes", () => {
@@ -156,6 +221,102 @@ test("idempotent prepare reuses the same route generation", async () => {
   assert.equal(prepares[0].options.idempotencyKey, prepares[1].options.idempotencyKey);
 });
 
+test("transfer ids derive from the client identity and the idempotency key", async () => {
+  // Shared vector: client 11111111-1111-4111-8111-111111111111 with key demo-key in every SDK.
+  const expected = "4affd9a5-09db-5139-b7ea-6c141867cc96";
+  const sources = [{ type: "http", url: "https://source.example/file.bin" }];
+  const destinations = [{ type: "http", url: "https://dest.example/file.bin" }];
+  const { client, control } = clientWithFakeControl();
+  try {
+    const created = await client.createRawTransfer({ sources, destinations, totalSize: 1024, idempotencyKey: "demo-key" });
+    assert.equal(created.transfer_id, expected);
+    assert.equal(control.calls[0].payload.transfer_id, expected);
+    const trimmed = await client.createRawTransfer({ sources, destinations, totalSize: 1024, idempotencyKey: " demo-key " });
+    assert.equal(trimmed.transfer_id, expected);
+    const prepared = await client.prepareTransfer({
+      sources: [{ source_id: "src_0", type: "http", url: "https://source.example/file.bin", size: 4096 }],
+      destinations: [{ destination_id: "dst_0", provider: "http", mode: "http_chunks", logical_prefix: "out/file.bin" }],
+      idempotencyKey: "demo-key"
+    });
+    assert.equal(prepared.transfer_id, expected);
+
+    control.clientIdValue = "22222222-2222-4222-8222-222222222222";
+    const otherClient = await client.createRawTransfer({ sources, destinations, totalSize: 1024, idempotencyKey: "demo-key" });
+    assert.notEqual(otherClient.transfer_id, expected);
+
+    const randomOne = await client.createRawTransfer({ sources, destinations, totalSize: 1024 });
+    const randomTwo = await client.createRawTransfer({ sources, destinations, totalSize: 1024 });
+    assert.match(randomOne.transfer_id, /^[0-9a-f-]{36}$/i);
+    assert.notEqual(randomOne.transfer_id, randomTwo.transfer_id);
+  } finally {
+    await client.close();
+  }
+});
+
+test("billingParent is sent as billing_parent on transfer.create and transfer.prepare", async () => {
+  const sources = [{ type: "http", url: "https://source.example/file.bin" }];
+  const destinations = [{ type: "http", url: "https://dest.example/file.bin" }];
+  const prepareInput = {
+    sources: [{ source_id: "src_0", type: "http", url: "https://source.example/file.bin", size: 4096 }],
+    destinations: [{ destination_id: "dst_0", provider: "http", mode: "http_chunks", logical_prefix: "out/file.bin" }]
+  };
+  const parent = "workflow.run:org_1/run-42@a+b=c";
+  const { client, control } = clientWithFakeControl();
+  try {
+    await client.createRawTransfer({ sources, destinations, totalSize: 1024, billingParent: parent });
+    await client.prepareTransfer({ ...prepareInput, billingParent: parent });
+    await client.createRawTransfer({ sources, destinations, totalSize: 1024 });
+    await client.prepareTransfer(prepareInput);
+    assert.deepEqual(
+      control.calls.map((call) => [call.messageType, call.payload.billing_parent]),
+      [
+        ["transfer.create", parent],
+        ["transfer.prepare", parent],
+        ["transfer.create", undefined],
+        ["transfer.prepare", undefined]
+      ]
+    );
+    assert.equal("billing_parent" in control.calls[2].payload, false);
+    assert.equal("billing_parent" in control.calls[3].payload, false);
+
+    await client.createRawTransfer({ sources, destinations, totalSize: 1024, billingParent: "a".repeat(256) });
+    for (const invalid of ["", "a".repeat(257), "workflow run", "run#1", "résumé", 42]) {
+      const before = control.calls.length;
+      await assert.rejects(
+        client.createRawTransfer({ sources, destinations, totalSize: 1024, billingParent: invalid }),
+        /billingParent must be 1 to 256 letters/
+      );
+      await assert.rejects(client.prepareTransfer({ ...prepareInput, billingParent: invalid }), /billingParent must be 1 to 256 letters/);
+      await assert.rejects(
+        client.createTransfer({
+          sources: [{ provider: "r2", bucket: "source", key: "input.bin", access_key_id: "ak", secret_access_key: "sk", endpoint_url: "http://127.0.0.1:9" }],
+          destinations: [{ provider: "r2", bucket: "destination", key: "output.bin", access_key_id: "ak", secret_access_key: "sk", endpoint_url: "http://127.0.0.1:9" }],
+          billingParent: invalid
+        }),
+        /billingParent must be 1 to 256 letters/
+      );
+      assert.equal(control.calls.length, before);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test("control exposes the client_id claim of the resolved auth token", async () => {
+  const control = new BeamTransferControl({ apiKey: "beam_test", natsUrl: "nats://127.0.0.1:4222" });
+  let authResolves = 0;
+  control.connection = async () => ({
+    async request(subject) {
+      assert.ok(subject.includes(".auth."));
+      authResolves += 1;
+      return { data: new TextEncoder().encode(JSON.stringify({ ok: true, token: unsignedTestJwt({ exp: Math.floor(Date.now() / 1_000) + 3_600 }) })) };
+    }
+  });
+  assert.equal(await control.clientId(), "00000000-0000-4000-8000-000000000001");
+  assert.equal(await control.clientId(), "00000000-0000-4000-8000-000000000001");
+  assert.equal(authResolves, 1);
+});
+
 test("lifecycle transport retries reuse the identical request envelope", async () => {
   const control = new BeamTransferControl({
     apiKey: "beam_test",
@@ -250,6 +411,155 @@ test("expired lifecycle auth retries with fresh token and stable request identit
   assert.deepEqual(sent[0].payload, sent[1].payload);
   assert.equal(sent[0].auth_token, "stale-token");
   assert.notEqual(sent[1].auth_token, "stale-token");
+});
+
+function controlWithReplies(replies, options = {}) {
+  const control = new BeamTransferControl({ apiKey: "beam_test", natsUrl: "nats://127.0.0.1:4222", ...options });
+  const sent = [];
+  control.authToken = "test-token";
+  control.authTokenExpiresAt = Math.floor(Date.now() / 1_000) + 3_600;
+  control.connection = async () => ({
+    async request(_subject, bytes) {
+      sent.push(decode(bytes));
+      const reply = replies[Math.min(sent.length - 1, replies.length - 1)];
+      return { data: encode({ runtime_epoch: "runtime-one", transport_epoch: "transport-one", ...reply }) };
+    }
+  });
+  return { control, sent };
+}
+
+async function lifecycleRefusal(status, error) {
+  const { control, sent } = controlWithReplies([{ ok: false, status, error }]);
+  const failure = await control.request("transfer.create", { transfer_id: "transfer-one" }, { transferId: "transfer-one" }).then(
+    () => assert.fail("the refusal must reject"),
+    (caught) => caught
+  );
+  assert.equal(sent.length, 1);
+  return failure;
+}
+
+test("lifecycle credit refusals surface as InsufficientCreditsError with the amounts", async () => {
+  const error = await lifecycleRefusal(402, {
+    code: "insufficient_credits",
+    message: "transfer needs an estimated 3.5 credits; the organization has 1.25",
+    detail: { credits_required: 3.5, credits_available: 1.25, reason: "key_cap_exhausted" }
+  });
+  assert.ok(error instanceof InsufficientCreditsError);
+  assert.ok(error instanceof LifecycleRequestError);
+  assert.equal(error.name, "InsufficientCreditsError");
+  assert.equal(error.status, 402);
+  assert.equal(error.code, "insufficient_credits");
+  assert.equal(error.message, "transfer needs an estimated 3.5 credits; the organization has 1.25");
+  assert.equal(error.creditsRequired, 3.5);
+  assert.equal(error.creditsAvailable, 1.25);
+  assert.equal(error.reason, "key_cap_exhausted");
+
+  const unknownAmounts = await lifecycleRefusal(402, {
+    code: "insufficient_credits",
+    message: "organization credit balance is exhausted",
+    detail: { credits_required: null, credits_available: null }
+  });
+  assert.ok(unknownAmounts instanceof InsufficientCreditsError);
+  assert.equal(unknownAmounts.creditsRequired, null);
+  assert.equal(unknownAmounts.creditsAvailable, null);
+  assert.equal(unknownAmounts.reason, null);
+});
+
+test("lifecycle billing, key and permission refusals surface as typed errors", async () => {
+  const unlinked = await lifecycleRefusal(402, {
+    code: "billing_account_not_linked",
+    message: "this API key is not linked to a billing account"
+  });
+  assert.ok(unlinked instanceof BillingAccountNotLinkedError);
+  assert.equal(unlinked.status, 402);
+  assert.equal(unlinked.code, "billing_account_not_linked");
+  assert.equal(unlinked.message, "this API key is not linked to a billing account");
+
+  for (const status of [401, 403]) {
+    const invalid = await lifecycleRefusal(status, { code: "api_key_invalid", message: "API key is expired" });
+    assert.ok(invalid instanceof ApiKeyInvalidError);
+    assert.equal(invalid.status, status);
+    assert.equal(invalid.code, "api_key_invalid");
+  }
+
+  const permission = await lifecycleRefusal(403, {
+    code: "permission_required",
+    message: "API key lacks transfers:create",
+    detail: { permission: "transfers:create" }
+  });
+  assert.ok(permission instanceof PermissionRequiredError);
+  assert.equal(permission.status, 403);
+  assert.equal(permission.permission, "transfers:create");
+
+  const other = await lifecycleRefusal(409, { code: "route_generation_mismatch", message: "stale generation" });
+  assert.equal(other.constructor, LifecycleRequestError);
+  assert.equal(other.code, "route_generation_mismatch");
+  assert.match(other.message, /failed with 409: .*route_generation_mismatch/);
+});
+
+test("credits_low warnings reach onWarning once per distinct message", async () => {
+  const low = (remaining) => ({
+    code: "credits_low",
+    message: `Credit balance is low: ${remaining} credits remaining.`,
+    detail: { remaining, low_threshold: 5 }
+  });
+  const ok = (warning) => ({ ok: true, status: 200, payload: { success: true }, warnings: [warning] });
+  const received = [];
+  const { control } = controlWithReplies([ok(low(4.5)), ok(low(4.5)), ok(low(3))], {
+    onWarning: (warning) => {
+      received.push(warning);
+    }
+  });
+  for (let index = 0; index < 3; index += 1) {
+    await control.request("transfer.status", { transfer_id: "transfer-one" }, { transferId: "transfer-one" });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(received, [low(4.5), low(3)]);
+
+  const throwing = controlWithReplies([ok(low(2))], {
+    onWarning: () => {
+      throw new Error("warning handler failed");
+    }
+  });
+  assert.deepEqual(
+    await throwing.control.request("transfer.status", { transfer_id: "transfer-one" }, { transferId: "transfer-one" }),
+    { success: true }
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test("BeamClient passes onWarning to lifecycle control", async () => {
+  const received = [];
+  const client = new BeamClient({
+    apiKey: "b1m_test",
+    natsUrl: "nats://127.0.0.1:4222",
+    onWarning: (warning) => {
+      received.push(warning.code);
+    }
+  });
+  try {
+    client.control.authToken = "test-token";
+    client.control.authTokenExpiresAt = Math.floor(Date.now() / 1_000) + 3_600;
+    client.control.connection = async () => ({
+      async request() {
+        return {
+          data: encode({
+            ok: true,
+            status: 200,
+            runtime_epoch: "runtime-one",
+            transport_epoch: "transport-one",
+            payload: { transfer_id: "c61fdfd2-3c09-44c7-bbb4-048a9d0e9c7c", status: "in_progress" },
+            warnings: [{ code: "credits_low", message: "Credit balance is low.", detail: { remaining: null, low_threshold: null } }]
+          })
+        };
+      }
+    });
+    await client.transferStatus("c61fdfd2-3c09-44c7-bbb4-048a9d0e9c7c");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(received, ["credits_low"]);
+  } finally {
+    await client.close();
+  }
 });
 
 test("provider transfer errors retain nested causes and cleanup outcomes", () => {
@@ -351,13 +661,14 @@ test("multipart provider control is bounded independently from route signing", a
       })),
       signedUrlFlow: "signed_url",
       distribute: false,
+      billingParent: "workflow.run:run_1",
       onMultipartGroupReady: (identity) => multipartIdentities.push(identity)
     });
 
     assert.equal(result.success, true);
-    assert.equal(BEAM_DEFAULT_MULTIPART_CONTROL_CONCURRENCY, 2);
+    assert.equal(BEAM_DEFAULT_MULTIPART_CONTROL_CONCURRENCY, 32);
     assert.equal(createCount, 5);
-    assert.equal(maxActiveCreates, 2);
+    assert.equal(maxActiveCreates, 5);
     assert.equal(multipartIdentities.length, 5);
     assert.deepEqual(
       multipartIdentities.map((identity) => identity.uploadId).sort(),
@@ -384,6 +695,88 @@ test("multipart provider control is bounded independently from route signing", a
     const prepareCall = control.calls.find((call) => call.messageType === "transfer.prepare");
     assert.equal("chunk_size" in prepareCall.payload, false);
     assert.equal("provider_part_size" in prepareCall.payload, false);
+    assert.equal(prepareCall.payload.billing_parent, "workflow.run:run_1");
+  } finally {
+    await close(server);
+  }
+});
+
+test("signedUrlLifetimeSeconds adds the delivered bytes at 100 MB/s to an hour, at most seven days", () => {
+  assert.equal(signedUrlLifetimeSeconds(10 ** 12), 13_600);
+  assert.equal(signedUrlLifetimeSeconds(2 * 10 ** 12), 23_600);
+  assert.equal(signedUrlLifetimeSeconds(1024 ** 3), 3_611);
+  assert.equal(signedUrlLifetimeSeconds(1), 3_601);
+  assert.equal(signedUrlLifetimeSeconds(0), 3_600);
+  assert.equal(signedUrlLifetimeSeconds(10 ** 15), 604_800);
+});
+
+test("provider transfers sign for the delivered bytes unless expiresIn is given", async () => {
+  const sourceSize = 10 ** 12;
+  const server = http.createServer((request, response) => {
+    if (request.method === "HEAD") {
+      response.statusCode = 200;
+      response.setHeader("Content-Length", String(sourceSize));
+      response.end();
+      return;
+    }
+    if (request.method === "POST" && request.url?.includes("uploads")) {
+      response.statusCode = 200;
+      response.setHeader("Content-Type", "application/xml");
+      response.end("<CreateMultipartUploadResult><Bucket>destination</Bucket><Key>output.bin</Key><UploadId>upload-1</UploadId></CreateMultipartUploadResult>");
+      return;
+    }
+    response.statusCode = 404;
+    response.end("not found");
+  });
+  await listen(server);
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const credentials = { access_key_id: "ak", secret_access_key: "sk", endpoint_url: endpoint };
+  const transfer = async (expiresIn) => {
+    const client = new BeamClient({ apiKey: "b1m_test", natsUrl: "nats://127.0.0.1:4222" });
+    const control = new MultiDestinationTransferControl();
+    client.control = control;
+    const startedAt = Math.floor(Date.now() / 1000) * 1000;
+    const result = await client.createTransfer({
+      sources: [{ provider: "r2", bucket: "source", key: "input.bin", ...credentials }],
+      destinations: [0, 1].map((index) => ({ provider: "r2", bucket: "destination", key: `output-${index}.bin`, ...credentials })),
+      distribute: false,
+      ...(expiresIn === undefined ? {} : { expiresIn })
+    });
+    assert.equal(result.success, true);
+    const finishedAt = Date.now();
+    const sent = (messageType) => control.calls.filter((call) => call.messageType === messageType).map((call) => call.payload);
+    const batches = sent("transfer.route_stream.batch").map((payload) => payload.route_batch);
+    return {
+      startedAt,
+      finishedAt,
+      discoveryExpires: new URL(sent("transfer.prepare")[0].sources[0].url).searchParams.get("X-Amz-Expires"),
+      urlExpires: [
+        ...batches.flatMap((batch) => batch.routes.map((route) => route.dest_url)),
+        ...batches.flatMap((batch) => batch.source_chunks.map((chunk) => chunk.source_url)),
+        ...sent("transfer.route_stream.manifest").flatMap((payload) => payload.groups.map((group) => group.complete_url))
+      ].map((url) => new URL(url).searchParams.get("X-Amz-Expires")),
+      expiresAt: [
+        sent("transfer.route_stream.begin")[0].urls_expires_at,
+        ...sent("transfer.route_stream.manifest").flatMap((payload) => payload.groups.map((group) => group.urls_expires_at))
+      ].map((value) => Date.parse(value))
+    };
+  };
+  const assertLifetime = (signed, seconds) => {
+    assert.equal(signed.urlExpires.length, 5, "two destination parts, one source chunk, two multipart controls");
+    assert.deepEqual(new Set(signed.urlExpires), new Set([String(seconds)]));
+    for (const expiresAt of signed.expiresAt) {
+      assert.ok(expiresAt >= signed.startedAt + seconds * 1000 && expiresAt <= signed.finishedAt + seconds * 1000, new Date(expiresAt).toISOString());
+    }
+  };
+  try {
+    const sized = await transfer(undefined);
+    assert.equal(sized.discoveryExpires, "3600");
+    assertLifetime(sized, signedUrlLifetimeSeconds(sourceSize * 2));
+    assert.equal(signedUrlLifetimeSeconds(sourceSize * 2), 23_600);
+
+    const explicit = await transfer(600);
+    assert.equal(explicit.discoveryExpires, "600");
+    assertLifetime(explicit, 600);
   } finally {
     await close(server);
   }
@@ -513,6 +906,7 @@ test("resumeProviderTransfer replays routes with retained uploads and fences rep
       transferId,
       multipartGroups,
       signal: ownership.signal,
+      billingParent: "workflow.run:run_1",
       onPrepared: async () => assert.equal(control.calls.filter(call=>call.messageType === "transfer.route_stream.begin").length, 0),
       sources: [{
         provider: "r2",
@@ -563,6 +957,8 @@ test("resumeProviderTransfer replays routes with retained uploads and fences rep
       (call) => call.messageType === "transfer.prepare"
     );
     assert.equal(prepareCalls.length, 2);
+    assert.equal(prepareCalls[0].payload.billing_parent, "workflow.run:run_1");
+    assert.equal("billing_parent" in prepareCalls[1].payload, false);
     assert.notEqual(
       prepareCalls[0].options.idempotencyKey,
       prepareCalls[1].options.idempotencyKey
@@ -705,7 +1101,9 @@ test("runtime epoch recovery coalesces, survives reconnects, and clears retained
   assert.equal(resumeCalls, 2);
   assert.equal(maxActiveReplays, 1);
   assert.equal(new Set(replayGenerations).size, 2);
-  assert.equal(buildConnectionOptions({ natsUrl: "nats://127.0.0.1:4222", apiKey: "key", keyPrefix: "key" }).maxReconnectAttempts, -1);
+  const connectionOptions = buildConnectionOptions({ natsUrl: "nats://127.0.0.1:4222", apiKey: "key", keyPrefix: "key" });
+  assert.equal(connectionOptions.maxReconnectAttempts, -1);
+  assert.equal(connectionOptions.inboxPrefix, "_INBOX.c.key");
   control.releaseRecoveryLease(transferId);
   assert.equal(disposed, 1);
   await control.close();
@@ -988,6 +1386,8 @@ async function waitFor(predicate) {
   }
 }
 
+const FAKE_CLIENT_ID = "11111111-1111-4111-8111-111111111111";
+
 class FakeTransferControl {
   constructor() {
     this.calls = [];
@@ -996,6 +1396,11 @@ class FakeTransferControl {
     this.routeRecoverySigner = null;
     this.continuedRecovery = [];
     this.failOnceAt = null;
+    this.clientIdValue = FAKE_CLIENT_ID;
+  }
+
+  async clientId() {
+    return this.clientIdValue;
   }
 
   async request(messageType, payload, options = {}) {
@@ -1140,6 +1545,33 @@ test("BeamClient sends lifecycle operations through NATS control messages", asyn
   );
   assert.equal("chunk_size" in control.calls[0].payload, false);
   assert.equal(control.calls[1].options.transferId, created.transfer_id);
+});
+
+test("waitForTransfer keeps waiting through a retryable status failure until its timeout", async () => {
+  const transferId = "3f0c9a52-8a8f-4d44-9d7c-4b2f7f0c1a11";
+  const failingStatus = (control, failures, error) => {
+    const request = control.request.bind(control);
+    control.request = async (messageType, payload, options) => {
+      if (messageType === "transfer.status" && failures > 0) {
+        failures -= 1;
+        throw error;
+      }
+      return request(messageType, payload, options);
+    };
+  };
+  const recovering = clientWithFakeControl();
+  // The NATS client reports no responders as message and code "503".
+  failingStatus(recovering.control, 2, Object.assign(new Error("503"), { code: "503" }));
+  const status = await recovering.client.waitForTransfer(transferId, { timeoutMs: 1000, pollIntervalMs: 1 });
+  assert.equal(status.status, "completed");
+
+  const outage = clientWithFakeControl();
+  failingStatus(outage.control, Number.POSITIVE_INFINITY, new Error("nats: no responders available for request"));
+  await assert.rejects(outage.client.waitForTransfer(transferId, { timeoutMs: 20, pollIntervalMs: 1 }), /did not complete within 20ms/);
+
+  const refused = clientWithFakeControl();
+  failingStatus(refused.control, 1, new Error("forbidden"));
+  await assert.rejects(refused.client.waitForTransfer(transferId, { timeoutMs: 1000, pollIntervalMs: 1 }), /forbidden/);
 });
 
 test("waitForTransfer surfaces a storage access failure verbatim as BeamStorageAccessError", async () => {
@@ -1340,6 +1772,14 @@ test("BeamClient flushes 1,024-route batches and the final partial batch", async
   const complete = control.calls.at(-1);
   assert.equal(complete.messageType, "transfer.route_stream.complete");
   assert.equal(complete.payload.expected_batches, 6);
+  // The stream checksum is the XOR of each route key's SHA-256.
+  const { createHash } = await import("node:crypto");
+  const expected = new Uint8Array(32);
+  for (const route of chunkRoutes) {
+    const digest = createHash("sha256").update(`${route.source_id}:${route.destination_id}:${route.chunk_index}`).digest();
+    for (let index = 0; index < 32; index += 1) expected[index] ^= digest[index];
+  }
+  assert.equal(complete.payload.route_keys_checksum, `sha256-xor-v1:5121:${Buffer.from(expected).toString("hex")}`);
 });
 
 for (const boundary of ["transfer.route_stream.begin", "transfer.route_stream.batch"]) {

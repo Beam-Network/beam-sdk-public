@@ -1,0 +1,13 @@
+# The recorder as a Beam action image. Build from the repository root:
+#   docker build -f examples/server-recorder/action/Containerfile -t <registry>/media-recorder:<version> .
+FROM golang:1.25-bookworm AS build
+WORKDIR /src
+COPY sdks/go ./sdks/go
+COPY examples/server-recorder ./examples/server-recorder
+WORKDIR /src/examples/server-recorder
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/recorder .
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/recorder /action/recorder
+ENTRYPOINT []
+CMD ["/action/recorder"]

@@ -6,7 +6,7 @@
 
 `bm_live_…` (Beam account API) and `b1m_…` (BeamCore) keys are organization-level
 bearer secrets. They carry `creditLimit`, `creditsUsed`, `monthlyBudgetCredits`,
-and permission rows. They create transfers, start rooms, and spend money. Ship
+and permission rows. They create transfers, run media sessions, and spend money. Ship
 one to a browser and every visitor can read it from the network tab.
 
 The SDK refuses to start if it finds one, in either the typed field or an
@@ -67,13 +67,10 @@ cannot widen it either.
 ### Scopes
 
 ```
-rooms:create   rooms:join   room:read
-broadcast:publish   broadcast:watch
 transfers:create   transfers:read   transfers:cancel
 ```
 
-Additive and explicit. `room:read` does not imply `rooms:join`; `transfers:read`
-does not imply `transfers:cancel`. This mirrors the coordinator's own
+Additive and explicit: `transfers:read` does not imply `transfers:cancel`. This mirrors the coordinator's own
 authorization contract, which has no implication, no nesting, and no denies.
 
 ## Where verification happens
@@ -121,10 +118,7 @@ authorize: async (request) => {
   return {
     subject: user.id,
     organizationId: user.orgId,
-    scopes:
-      user.role === "host"
-        ? ["rooms:create", "rooms:join", "room:read", "broadcast:publish"]
-        : ["rooms:join", "room:read"],
+    scopes: user.role === "admin" ? ["transfers:create", "transfers:read", "transfers:cancel"] : ["transfers:read"],
   };
 };
 ```
@@ -172,8 +166,8 @@ Stated plainly, because a threat model that only lists wins is not one:
 - **An XSS-compromised page.** An attacker running script on your origin can
   simply ask your broker for a token, exactly as your own code does. Short
   lifetimes bound the damage; they do not prevent it.
-- **A malicious end user within their scopes.** If you grant `rooms:create`, that
-  user can create rooms until they hit Beam's quota. Grant narrowly, and use
+- **A malicious end user within their scopes.** If you grant `transfers:create`,
+  that user can start transfers until they hit Beam's quota. Grant narrowly, and use
   `authorize` to enforce your own limits.
 - **Beam-side authorization.** Beam authorizes your API key, not your end user.
   Per-user policy lives in your broker.

@@ -7,34 +7,72 @@ fails in production.
 
 ## Available
 
-| Capability                         | API                          | Backed by                              |
-| ---------------------------------- | ---------------------------- | -------------------------------------- |
-| Create and read rooms              | `beam.rooms.create` / `.get` | Your broker's room upstream            |
-| Join a room, publish and subscribe | `beam.rooms.join`            | Relay SFU signalling, browser-direct   |
-| Room lifecycle events              | `session.on(…)`              | Relay SSE, with `Last-Event-ID` resume |
-| Swap a track without renegotiating | `session.replaceTrack`       | `RTCRtpSender.replaceTrack`            |
-| Broadcast publish                  | `beam.broadcast.publish`     | Relay WHIP                             |
-| Broadcast watch                    | `beam.broadcast.watch`       | Relay WHEP                             |
-| Create, watch, cancel transfers    | `beam.transfers.*`           | `@beam-network/sdk` in your broker     |
-| Camera, microphone, screen capture | `beam.media.*`               | `getUserMedia` / `getDisplayMedia`     |
+| Capability                                          | API                                                                  | Backed by                                                        |
+| --------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Calls: camera, microphone, screen, simulcast        | `Call.join`, `publishCamera` / `publishMicrophone` / `publishScreen` | Directory join, WHIP to the origin SFU                           |
+| Participants, tracks, mute, active speaker          | `call.on(…)`, `mute`, `activeSpeakers`                               | `beam.events.v1` on the WHEP connection                          |
+| Subscriptions sized to the tile                     | `subscribe`, `RemoteTrack.attach`                                    | Event-channel `subscribe` with the rendered size                 |
+| Stages: listen, promotion                           | `Stage.join`, `promote`                                              | Relays near the listener; WHIP after promotion                   |
+| Auto reconnect, ICE restart, trickle ICE, migration | automatic, `reconnect()`                                             | WHIP/WHEP `PATCH`, directory re-join                             |
+| End-to-end encryption                               | `e2ee: { keyProvider }`                                              | SFrame in a worker (RTCRtpScriptTransform or insertable streams) |
+| E2EE keys from the customer backend                 | `customerKeyProvider`                                                | `beam-media-keys/v1` from your key URL                           |
+| E2EE keys for room members                          | `memberMediaAccess`, `gatewayKeyProvider`                            | Web Agent `media.access` / `media.keys`                          |
+| Broadcast and recording playback                    | `Player.load`                                                        | hls.js with the Beam loader, Beam CDN edges                      |
+| Edge steering and failover                          | automatic                                                            | Directory ranking, `exclude_node_ids`                            |
+| Segment integrity                                   | automatic                                                            | Packager-signed segment manifests                                |
+| Protected broadcasts                                | automatic in `Player`                                                | EME ClearKey, CMAF cbcs                                          |
+| QoE beacons                                         | automatic                                                            | `beam-media-qoe/v1`                                              |
+| Create, watch, cancel transfers                     | `beam.transfers.*`                                                   | `@beam-network/sdk` in your broker                               |
+| Camera, microphone, screen capture                  | `beam.media.*`, `camera()`, `screen()`                               | `getUserMedia` / `getDisplayMedia`                               |
+
+Browser support for E2EE: `RTCRtpScriptTransform` (Safari 15.4+, Firefox 117+,
+recent Chrome) or Chrome's encoded insertable streams; `e2eeSupport()` reports
+which. Protected broadcasts need EME ClearKey with cbcs: not Safari or iOS
+(`protected_unsupported`; FairPlay is a later contract version). The broker
+`beam.rooms` / `beam.broadcast` client was removed (its `/sfu/participants`
+route no longer exists), and so were the broker's `/rooms` routes and the
+`rooms:*` / `broadcast:*` token scopes: media sessions use media tokens your
+backend signs. See [media.md](media.md).
+
+### Not available yet
+
+| Capability                                                                        | Why                                                                                                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MLS group membership in the browser (`mlsKeyProvider` with a shipped MLS library) | The agents' keys are RFC 9420 exports (OpenMLS or mls-rs in WASM could derive them), but the browser's membership flow in the room group is not defined by the media contracts; `mlsKeyProvider` is the plug-in interface, member browsers use the Web Agent's key documents |
+| FairPlay (protected playback on Apple platforms)                                  | Not in the v1 contract                                                                                                                                                                                                                                                       |
+| SVC (VP9/AV1) and H.264 in E2EE sessions                                          | Not in the v1 contract (VP8 simulcast and Opus only)                                                                                                                                                                                                                         |
 
 ## Standalone Web Agent integration
 
-The separate `WebAgent` export now supports existing-room admission, message
-channels, media channel discovery, and browser media publishing/viewing through
-the standalone agent's authenticated WebSocket API. It uses that instance's
-identity and grants; it does not add room administration or change the existing
-`Beam` broker client. See [the Web Agent guide](web-agent.md).
+The separate `WebAgent` export talks to a standalone Web Agent, a normal Beam
+agent that the browser drives over an authenticated WebSocket. It uses that
+instance's identity and grants; it does not add room administration or change
+the existing `Beam` broker client. See [the Web Agent guide](web-agent.md).
 
-The earlier browser-MLS restriction below still applies to direct browser access.
-For `WebAgent`, MLS lives in the server-side agent. Protected byte streams remain
-deferred because normal-agent compatibility is unresolved.
+| Capability                               | `WebAgent` API                                              | Notes                                            |
+| ---------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------ |
+| Join and leave an existing room          | `joinRoom` / `leaveRoom`                                    | Leave is agent-wide: it affects every browser    |
+| Channel discovery                        | `listChannels` / `getChannel`                               | Only channels the instance may see               |
+| Message channels                         | `subscribe(scope, "message")` / `publishMessage`            | Delivery counts; no replay or cursor             |
+| Stream channels (byte streams)           | `subscribe(scope, "stream")` / `openStream`                 | Ordered bytes, 1 MiB credit window, explicit end |
+| Media channels                           | `subscribe(scope, "media")` / `publishMedia` / `watchMedia` | WebRTC to the Web Agent                          |
+| Room/channel creation, members, grants   | —                                                           | Absent: administration stays outside this client |
+| Datagram, request-reply, object channels | —                                                           | Absent: the Web Agent API does not offer them    |
+
+The browser-MLS restriction below still applies to direct browser access. For
+`WebAgent`, MLS lives in the server-side agent: the Web Agent decrypts room
+messages and stream bytes and passes plaintext to the browser over the
+authenticated TLS WebSocket, and media flows between the browser and the Web
+Agent over WebRTC (DTLS-SRTP). This is not browser end-to-end encryption: the
+Web Agent instance, and whoever operates it, sees the plaintext.
 
 ## Not available
 
 ### `beam.streams` — room data channels
 
-**Blocked on end-to-end encryption the browser cannot participate in.**
+**Blocked on end-to-end encryption the browser cannot participate in.** (On the
+broker `Beam` client. The `WebAgent` client above reaches message and stream
+channels through a server-side agent.)
 
 BTR channels carry `message`, `stream`, `datagram`, `request-reply`, and `object`
 payloads, and every protected channel is an RFC 9420 **MLS group**. Only
@@ -50,7 +88,7 @@ broker and re-encrypts to the browser over TLS. The second is far simpler and
 weakens the guarantee — the broker would see plaintext — so it is a product
 decision, not just an engineering one.
 
-Today, room _media_ works and room _data channels_ do not. That distinction is
+On the broker client, room _media_ works and room _data channels_ do not. That distinction is
 the whole reason `beam.streams` is missing rather than half-present.
 
 ### `beam.tunnels` — private resource exposure
@@ -79,7 +117,7 @@ credit-spending credential to every visitor. This is the single most important
 change in the design.
 
 **No `beam.streams.create({ roomId })`.** In the sketch this created a stream in a
-room — which is what `beam.rooms.join({ publish })` already does. A separate
+room — which is what publishing into a `Call` or `Stage` already does. A separate
 `streams` namespace would either duplicate rooms or imply the MLS channels above
 work, and neither is honest.
 
@@ -101,7 +139,9 @@ authorization epochs · key epochs · PRISM · shards · NATS subjects · JetStr
 metagraph · netuid · hotkeys · workload ids · flow ids · path ids · attempt ids ·
 federation edges
 
-The browser package maps control-plane responses onto its own types, and a test
-asserts that a created room carries none of them. If a future capability
+The browser package maps control-plane responses onto its own types. The media
+API is the one place where contract-level terms appear because the frozen media
+contract defines them for customers: key epochs in `beam-media-keys/v1`
+documents, and CDN edges (by region and rank, never by node or Worker id). If a future capability
 needs one of them in the browser, it gets an SDK-level name and an SDK-level type
 first.

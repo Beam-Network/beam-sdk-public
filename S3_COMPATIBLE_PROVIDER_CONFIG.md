@@ -315,7 +315,9 @@ For any S3-compatible config:
   - `filename`
   - `expires_at`
   - metadata including `driver: "s3-compatible"`, `bucket`, `key`, `region`,
-    and `endpoint_url` when present.
+    and `endpoint_url` when present, plus `bucket_location` for an R2 or Google
+    Cloud Storage endpoint without a declared `storage_location`: the location the
+    bucket reports for itself through a signed `GetBucketLocation` request.
 
 ### Destination preparation
 
@@ -326,7 +328,9 @@ For any S3-compatible config:
   - `provider: destination.provider`
   - `logical_prefix: destination.key`
   - metadata including `driver: "s3-compatible"`, `bucket`, `key`, `region`,
-    and `endpoint_url` when present.
+    and `endpoint_url` when present, plus `bucket_location` for an R2 or Google
+    Cloud Storage endpoint without a declared `storage_location`: the location the
+    bucket reports for itself through a signed `GetBucketLocation` request.
 
 ### Multipart
 

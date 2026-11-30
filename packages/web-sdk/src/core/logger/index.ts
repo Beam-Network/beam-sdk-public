@@ -52,7 +52,7 @@ const REDACTED = "[redacted]";
  * Anything that looks like a Beam credential, wherever it appears — including
  * inside a URL query string, which is how relay public tokens travel.
  */
-const SENSITIVE_VALUE_PATTERN = /\b(bwt1|btrstd1|bm_live|bm_pub|b1m|bag|agt)_?[A-Za-z0-9._-]{8,}/g;
+const SENSITIVE_VALUE_PATTERN = /\b(bwt1|btrstd1|bm_live|bm_pub|b1m|bag|agt|bmt1|bpc1|bsk|whsec)_?[A-Za-z0-9._-]{8,}/g;
 
 function redactString(value: string): string {
   return value.replace(SENSITIVE_VALUE_PATTERN, (match) => `${match.slice(0, 6)}…${REDACTED}`);

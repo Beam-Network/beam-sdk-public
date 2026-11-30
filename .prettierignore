@@ -19,3 +19,11 @@ README.md
 S3_COMPATIBLE_PROVIDER_CONFIG.md
 HUGGINGFACE_PROVIDER.md
 docs/VS_CODE_EXTENSION.md
+
+# Vendored media contracts (byte-identical copies, checked
+# by the vector check); formatting them would break SHA256SUMS.
+packages/web-sdk/src/media/contracts/
+packages/web-sdk/test/vectors/
+# Vendored media contracts (never edited) and their vectors.
+packages/web-sdk-server/src/contracts/
+packages/web-sdk-server/test/vectors/

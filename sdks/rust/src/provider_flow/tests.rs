@@ -121,11 +121,16 @@ async fn multipart_provider_control_is_bounded_independently_from_route_signing(
                 recorded.lock().unwrap().push(identity);
                 Box::pin(async { Ok(()) })
             })),
+            billing_parent: Some("workflow.run:run_1".to_string()),
             ..Default::default()
         })
         .await
         .unwrap();
     assert!(result.success);
+    assert_eq!(
+        broker.of_type("transfer.prepare")[0].payload()["billing_parent"],
+        "workflow.run:run_1"
+    );
     assert_eq!(crate::DEFAULT_MULTIPART_CONTROL_CONCURRENCY, 2);
     assert_eq!(created.load(AtomicOrdering::SeqCst), 5);
     assert_eq!(max_active.load(AtomicOrdering::SeqCst), 2);
@@ -190,6 +195,128 @@ async fn multipart_provider_control_is_bounded_independently_from_route_signing(
         .contains("x-id=GetObject"));
     assert_eq!(source_chunk["headers"]["Range"], "bytes=0-1023");
     client.close().await.unwrap();
+}
+
+#[test]
+fn signed_url_lifetime_adds_the_delivered_bytes_at_100_mb_per_second() {
+    for (delivered_bytes, seconds) in [
+        (1_000_000_000_000, 13_600),
+        (2_000_000_000_000, 23_600),
+        (1 << 30, 3_611),
+        (1, 3_601),
+        (0, 3_600),
+        (1_000_000_000_000_000, 604_800),
+        (u64::MAX, 604_800),
+    ] {
+        assert_eq!(
+            provider_signing::signed_url_lifetime(delivered_bytes),
+            Duration::from_secs(seconds),
+            "{delivered_bytes}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_transfers_sign_for_the_delivered_bytes_unless_expires_in_is_given() {
+    const SOURCE_SIZE: u64 = 1_000_000_000_000;
+    let server = TestServer::start(Arc::new(|request: &RecordedHttp| {
+        if request.method == "HEAD" {
+            return TestResponse::status(200).header("Content-Length", SOURCE_SIZE.to_string());
+        }
+        if request.method == "POST" && request.target.contains("uploads") {
+            return TestResponse::status(200).xml(
+                "<CreateMultipartUploadResult><UploadId>upload-1</UploadId></CreateMultipartUploadResult>",
+            );
+        }
+        TestResponse::status(404)
+    }))
+    .await;
+    let amz_expires = |url: &str| -> String {
+        url.split(&['?', '&'][..])
+            .find_map(|pair| pair.strip_prefix("X-Amz-Expires="))
+            .unwrap_or_else(|| panic!("unsigned URL {url}"))
+            .to_string()
+    };
+    assert_eq!(
+        provider_signing::signed_url_lifetime(2 * SOURCE_SIZE),
+        Duration::from_secs(23_600)
+    );
+    for (expires_in, discovery, lifetime) in [
+        (None, 3_600u64, provider_signing::signed_url_lifetime(2 * SOURCE_SIZE)),
+        (Some(Duration::from_secs(600)), 600, Duration::from_secs(600)),
+    ] {
+        let broker = FakeBroker::new(fake_beamcore());
+        let base = fake_beamcore();
+        broker.set_responder(Arc::new(move |message_type, payload| {
+            if message_type != "transfer.prepare" {
+                return base(message_type, payload);
+            }
+            // One chunk per source keeps the plan small.
+            let mut payload = payload.clone();
+            payload["provider_part_size"] = json!(SOURCE_SIZE);
+            base(message_type, &payload)
+        }));
+        let client = client_with(broker.clone());
+        let earliest = iso_after(lifetime);
+        let result = client
+            .prepare_provider_transfer(ProviderTransferCreateInput {
+                sources: vec![r2_source(&server.url, "ak")],
+                destinations: vec![
+                    r2_destination(&server.url, "ak", "output-0.bin"),
+                    r2_destination(&server.url, "ak", "output-1.bin"),
+                ],
+                expires_in,
+                distribute: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let latest = iso_after(lifetime);
+        assert!(result.success);
+
+        let prepare = &broker.of_type("transfer.prepare")[0];
+        assert_eq!(
+            amz_expires(prepare.payload()["sources"][0]["url"].as_str().unwrap()),
+            discovery.to_string()
+        );
+        let begin = &broker.of_type("transfer.route_stream.begin")[0];
+        let mut expires_at = vec![begin.payload()["urls_expires_at"]
+            .as_str()
+            .unwrap()
+            .to_string()];
+        let mut signed = Vec::new();
+        for call in broker.of_type("transfer.route_stream.batch") {
+            let batch = &call.payload()["route_batch"];
+            for route in batch["routes"].as_array().unwrap() {
+                signed.push(route["dest_url"].as_str().unwrap().to_string());
+            }
+            for chunk in batch["source_chunks"].as_array().unwrap() {
+                signed.push(chunk["source_url"].as_str().unwrap().to_string());
+            }
+        }
+        for call in broker.of_type("transfer.route_stream.manifest") {
+            for group in call.payload()["groups"].as_array().unwrap() {
+                signed.push(group["complete_url"].as_str().unwrap().to_string());
+                expires_at.push(group["urls_expires_at"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(
+            signed.len(),
+            5,
+            "two destination parts, one source chunk, two multipart controls"
+        );
+        for url in &signed {
+            assert_eq!(amz_expires(url), lifetime.as_secs().to_string());
+        }
+        assert_eq!(expires_at.len(), 3);
+        for value in &expires_at {
+            assert!(
+                earliest <= *value && *value <= latest,
+                "{value} outside [{earliest}, {latest}]"
+            );
+        }
+        client.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -604,6 +731,7 @@ async fn resume_provider_transfer_replays_routes_with_retained_uploads_and_fence
     let begins_recorder = begins_at_prepared.clone();
     let broker_for_callback = broker.clone();
     let mut first = resume_input(multipart_groups.clone());
+    first.billing_parent = Some("workflow.run:run_1".to_string());
     first.on_prepared = Some(Arc::new(move |_| {
         begins_recorder.store(
             broker_for_callback
@@ -639,6 +767,8 @@ async fn resume_provider_transfer_replays_routes_with_retained_uploads_and_fence
         .unwrap();
     let prepares = broker.of_type("transfer.prepare");
     assert_eq!(prepares.len(), 2);
+    assert_eq!(prepares[0].payload()["billing_parent"], "workflow.run:run_1");
+    assert!(prepares[1].payload().get("billing_parent").is_none());
     assert_ne!(
         prepares[0].envelope["request_id"],
         prepares[1].envelope["request_id"]
@@ -1072,4 +1202,472 @@ async fn a_fenced_owners_failed_replay_keeps_the_replacement_lease_and_signer_on
         "replacement integrity signer must survive"
     );
     client.close().await.unwrap();
+}
+
+const LOCATION_HOSTS: [&str; 5] = [
+    "example-account.r2.cloudflarestorage.com",
+    "example-account.eu.r2.cloudflarestorage.com",
+    "storage.googleapis.com",
+    "media.storage.googleapis.com",
+    "unreachable.r2.cloudflarestorage.com",
+];
+
+fn location_body(value: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{value}</LocationConstraint>"
+    )
+}
+
+fn server_port(server: &TestServer) -> u16 {
+    server.url.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+fn location_client(broker: Arc<FakeBroker>) -> BeamClient {
+    let mut builder = reqwest::Client::builder();
+    for host in LOCATION_HOSTS {
+        builder = builder.resolve(host, "127.0.0.1:0".parse().unwrap());
+    }
+    let mut client = client_with(broker);
+    client.http = builder.build().unwrap();
+    client
+}
+
+fn location_r2_source(endpoint: &str, bucket: &str) -> ProviderSourceConfig {
+    ProviderSourceConfig::R2(R2ProviderSource {
+        bucket: bucket.into(),
+        key: "input.bin".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        endpoint_url: Some(endpoint.to_string()),
+        ..Default::default()
+    })
+}
+
+fn location_compatible_source(
+    provider: &str,
+    endpoint: &str,
+    bucket: &str,
+) -> ProviderSourceConfig {
+    ProviderSourceConfig::S3Compatible(crate::S3CompatibleProviderSource {
+        provider: provider.into(),
+        driver: "s3-compatible".into(),
+        bucket: bucket.into(),
+        key: "input.bin".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        endpoint_url: Some(endpoint.to_string()),
+        ..Default::default()
+    })
+}
+
+fn location_compatible_destination(
+    provider: &str,
+    endpoint: &str,
+    bucket: &str,
+) -> ProviderDestinationConfig {
+    ProviderDestinationConfig::S3Compatible(crate::S3CompatibleProviderDestination {
+        provider: provider.into(),
+        driver: "s3-compatible".into(),
+        bucket: bucket.into(),
+        key: "out/".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        endpoint_url: Some(endpoint.to_string()),
+        ..Default::default()
+    })
+}
+
+async fn source_location(client: &BeamClient, source: &ProviderSourceConfig) -> Option<String> {
+    client
+        .bucket_location(S3Settings::from_source(source))
+        .await
+}
+
+async fn location_server(status: u16, body: String, delay: Option<Duration>) -> TestServer {
+    TestServer::start(Arc::new(move |_request: &RecordedHttp| {
+        let response = TestResponse::status(status).xml(&body);
+        match delay {
+            Some(delay) => response.delay(delay),
+            None => response,
+        }
+    }))
+    .await
+}
+
+#[tokio::test]
+async fn an_r2_bucket_is_asked_with_a_signed_get_bucket_location() {
+    let server = location_server(200, location_body("ENAM"), None).await;
+    let port = server_port(&server);
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let endpoint = format!("http://example-account.r2.cloudflarestorage.com:{port}");
+    assert_eq!(
+        source_location(&client, &location_r2_source(&endpoint, "media")).await,
+        Some("ENAM".to_string())
+    );
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.target, "/media?location");
+    assert_eq!(
+        request.header("host"),
+        Some(format!("example-account.r2.cloudflarestorage.com:{port}").as_str())
+    );
+    let authorization = request.header("authorization").unwrap();
+    assert!(authorization.starts_with("AWS4-HMAC-SHA256 Credential=ak/"));
+    assert!(authorization.contains(
+        "/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="
+    ));
+    assert!(request.header("x-amz-date").is_some());
+}
+
+#[tokio::test]
+async fn r2_jurisdiction_and_account_endpoints_are_asked() {
+    let server = location_server(200, location_body(" WEUR "), None).await;
+    let port = server_port(&server);
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let endpoint = format!("http://example-account.eu.r2.cloudflarestorage.com:{port}");
+    assert_eq!(
+        source_location(&client, &location_r2_source(&endpoint, "media")).await,
+        Some("WEUR".to_string())
+    );
+    let account = ProviderDestinationConfig::R2(R2ProviderDestination {
+        bucket: "media".into(),
+        key: "out/".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        account_id: Some("other-account".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        S3Settings::from_destination(&account)
+            .unwrap()
+            .bucket_location_endpoint()
+            .as_deref(),
+        Some("https://other-account.r2.cloudflarestorage.com")
+    );
+    assert_eq!(
+        server.requests.lock().unwrap()[0].header("host"),
+        Some(format!("example-account.eu.r2.cloudflarestorage.com:{port}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn google_cloud_storage_endpoints_are_asked() {
+    let server = location_server(200, location_body("US-EAST1"), None).await;
+    let port = server_port(&server);
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    for host in ["storage.googleapis.com", "media.storage.googleapis.com"] {
+        let source =
+            location_compatible_source("gcs-hmac", &format!("http://{host}:{port}"), "media");
+        assert_eq!(
+            source_location(&client, &source).await,
+            Some("US-EAST1".to_string())
+        );
+    }
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.header("host").unwrap().to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            format!("storage.googleapis.com:{port}"),
+            format!("media.storage.googleapis.com:{port}")
+        ]
+    );
+    assert!(requests[0]
+        .header("authorization")
+        .unwrap()
+        .contains("/us-east-1/s3/aws4_request"));
+}
+
+#[tokio::test]
+async fn the_endpoint_host_decides_not_the_provider_id() {
+    let server = location_server(200, location_body("ENAM"), None).await;
+    let port = server_port(&server);
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let r2 = format!("http://example-account.r2.cloudflarestorage.com:{port}");
+    for provider in ["minio", "custom-s3", "s3-compatible"] {
+        let destination =
+            location_compatible_destination(provider, &r2, &format!("media-{provider}"));
+        assert_eq!(
+            client
+                .bucket_location(S3Settings::from_destination(&destination))
+                .await,
+            Some("ENAM".to_string())
+        );
+    }
+    let unasked = [
+        location_r2_source("https://r2.example.test", "media"),
+        location_r2_source(
+            "https://example-account.r2.cloudflarestorage.com.example.test",
+            "media",
+        ),
+        ProviderSourceConfig::S3(crate::S3ProviderSource {
+            bucket: "media".into(),
+            key: "input.bin".into(),
+            access_key_id: "ak".into(),
+            secret_access_key: "sk".into(),
+            ..Default::default()
+        }),
+        ProviderSourceConfig::S3(crate::S3ProviderSource {
+            bucket: "media".into(),
+            key: "input.bin".into(),
+            access_key_id: "ak".into(),
+            secret_access_key: "sk".into(),
+            endpoint_url: Some("https://s3.us-west-2.amazonaws.com".into()),
+            ..Default::default()
+        }),
+        location_compatible_source("minio", &server.url, "media"),
+        ProviderSourceConfig::Hippius(crate::HippiusProviderSource {
+            bucket: "media".into(),
+            key: "input.bin".into(),
+            api_token: "token".into(),
+            ..Default::default()
+        }),
+        ProviderSourceConfig::HuggingFace(crate::HuggingFaceProviderSource {
+            repo_id: "org/model".into(),
+            path: "weights.bin".into(),
+            ..Default::default()
+        }),
+    ];
+    for source in &unasked {
+        assert_eq!(source_location(&client, source).await, None);
+    }
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_declared_storage_location_is_never_looked_up() {
+    let server = location_server(200, location_body("ENAM"), None).await;
+    let port = server_port(&server);
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let source = ProviderSourceConfig::R2(R2ProviderSource {
+        bucket: "media".into(),
+        key: "input.bin".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        endpoint_url: Some(format!(
+            "http://example-account.r2.cloudflarestorage.com:{port}"
+        )),
+        storage_location: Some("weur".into()),
+        ..Default::default()
+    });
+    assert_eq!(source_location(&client, &source).await, None);
+    assert!(server.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn each_endpoint_and_bucket_is_asked_once_per_client() {
+    let failing = Arc::new(AtomicBool::new(false));
+    let failing_server = failing.clone();
+    let server = TestServer::start(Arc::new(move |request: &RecordedHttp| {
+        if request.path() == "/missing" && failing_server.load(Ordering::SeqCst) {
+            return TestResponse::status(500).xml("<Error/>");
+        }
+        TestResponse::status(200).xml(&location_body("ENAM"))
+    }))
+    .await;
+    let port = server_port(&server);
+    let endpoint = format!("http://example-account.r2.cloudflarestorage.com:{port}");
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let source = location_r2_source(&endpoint, "media");
+    let destination = ProviderDestinationConfig::R2(R2ProviderDestination {
+        bucket: "media".into(),
+        key: "out/".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        endpoint_url: Some(endpoint.clone()),
+        ..Default::default()
+    });
+    let (first, second) = tokio::join!(
+        source_location(&client, &source),
+        client.bucket_location(S3Settings::from_destination(&destination))
+    );
+    assert_eq!(first.as_deref(), Some("ENAM"));
+    assert_eq!(second.as_deref(), Some("ENAM"));
+    failing.store(true, Ordering::SeqCst);
+    let missing = location_r2_source(&endpoint, "missing");
+    assert_eq!(source_location(&client, &missing).await, None);
+    failing.store(false, Ordering::SeqCst);
+    assert_eq!(source_location(&client, &missing).await, None);
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    let other = location_client(FakeBroker::new(fake_beamcore()));
+    assert_eq!(
+        source_location(&other, &missing).await.as_deref(),
+        Some("ENAM")
+    );
+}
+
+#[tokio::test]
+async fn errors_refusals_and_malformed_answers_leave_the_location_out() {
+    let answers = [
+        (403, location_body("ENAM")),
+        (301, location_body("ENAM")),
+        (200, "<LocationConstraint/>".to_string()),
+        (200, location_body("")),
+        (200, location_body("not a location")),
+        (200, "<html>gateway</html>".to_string()),
+    ];
+    for (status, body) in answers {
+        let server = location_server(status, body.clone(), None).await;
+        let port = server_port(&server);
+        let client = location_client(FakeBroker::new(fake_beamcore()));
+        let source = location_r2_source(
+            &format!("http://example-account.r2.cloudflarestorage.com:{port}"),
+            "media",
+        );
+        assert_eq!(
+            source_location(&client, &source).await,
+            None,
+            "{status} {body}"
+        );
+    }
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let refused = location_r2_source(
+        &format!("http://unreachable.r2.cloudflarestorage.com:{closed}"),
+        "media",
+    );
+    assert_eq!(source_location(&client, &refused).await, None);
+}
+
+#[tokio::test]
+async fn a_lookup_that_does_not_answer_within_3_seconds_leaves_the_location_out() {
+    let server = location_server(200, location_body("ENAM"), Some(Duration::from_secs(6))).await;
+    let port = server_port(&server);
+    let client = location_client(FakeBroker::new(fake_beamcore()));
+    let source = location_r2_source(
+        &format!("http://example-account.r2.cloudflarestorage.com:{port}"),
+        "media",
+    );
+    let started = Instant::now();
+    assert_eq!(source_location(&client, &source).await, None);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(2_900) && elapsed < Duration::from_secs(4),
+        "elapsed {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn provider_transfers_add_bucket_location_while_discovering_sources() {
+    let events = Arc::new(StdMutex::new(Vec::<(String, Instant)>::new()));
+    let recorded = events.clone();
+    let server = TestServer::start(Arc::new(move |request: &RecordedHttp| {
+        let host = request.header("host").unwrap_or_default().to_string();
+        if request.method == "HEAD" {
+            recorded
+                .lock()
+                .unwrap()
+                .push(("head-start".into(), Instant::now()));
+            let after = recorded.clone();
+            return TestResponse::status(200)
+                .header("Content-Length", "1024")
+                .header("ETag", "\"source-etag\"")
+                .delay(Duration::from_millis(500))
+                .after(move || {
+                    after
+                        .lock()
+                        .unwrap()
+                        .push(("head-end".into(), Instant::now()));
+                });
+        }
+        recorded
+            .lock()
+            .unwrap()
+            .push(("lookup-start".into(), Instant::now()));
+        let value = if host.starts_with("storage.googleapis.com") {
+            "NAM4"
+        } else {
+            "ENAM"
+        };
+        TestResponse::status(200)
+            .xml(&location_body(value))
+            .delay(Duration::from_millis(500))
+    }))
+    .await;
+    let port = server_port(&server);
+    let r2 = format!("http://example-account.r2.cloudflarestorage.com:{port}");
+    let gcs = format!("http://storage.googleapis.com:{port}");
+    let broker = FakeBroker::new(Arc::new(|message_type: &str, payload: &Value| {
+        if message_type == "transfer.prepare" {
+            return Err((400, json!({"code": "prepare_captured"})));
+        }
+        fake_beamcore()(message_type, payload)
+    }));
+    let client = location_client(broker.clone());
+    let declared = ProviderDestinationConfig::R2(R2ProviderDestination {
+        bucket: "declared".into(),
+        key: "out/".into(),
+        access_key_id: "ak".into(),
+        secret_access_key: "sk".into(),
+        endpoint_url: Some(r2.clone()),
+        storage_location: Some("weur".into()),
+        ..Default::default()
+    });
+    let input = || ProviderTransferCreateInput {
+        sources: vec![location_r2_source(&r2, "media")],
+        destinations: vec![
+            location_compatible_destination("minio", &r2, "archive"),
+            location_compatible_destination("custom-s3", &gcs, "archive"),
+            declared.clone(),
+        ],
+        distribute: Some(false),
+        ..Default::default()
+    };
+    let started = Instant::now();
+    assert!(client.create_provider_transfer(input()).await.is_err());
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "lookups ran after source discovery: {elapsed:?}"
+    );
+    let events = events.lock().unwrap().clone();
+    let head_end = events
+        .iter()
+        .find(|(name, _)| name == "head-end")
+        .unwrap()
+        .1;
+    let lookups = events
+        .iter()
+        .filter(|(name, _)| name == "lookup-start")
+        .collect::<Vec<_>>();
+    assert_eq!(lookups.len(), 3);
+    assert!(lookups.iter().all(|(_, at)| *at < head_end));
+    let prepared = broker.of_type("transfer.prepare");
+    let payload = prepared[0].payload();
+    assert_eq!(payload["sources"][0]["metadata"]["bucket_location"], "ENAM");
+    assert_eq!(
+        payload["destinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|destination| destination["metadata"]["bucket_location"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("ENAM"), json!("NAM4"), Value::Null]
+    );
+    assert_eq!(
+        payload["destinations"][2]["metadata"]["storage_location"],
+        "weur"
+    );
+
+    assert!(client.create_provider_transfer(input()).await.is_err());
+    let lookups = server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| request.method == "GET")
+        .count();
+    assert_eq!(lookups, 3);
+    let prepared = broker.of_type("transfer.prepare");
+    assert_eq!(
+        prepared.last().unwrap().payload()["sources"][0]["metadata"]["bucket_location"],
+        "ENAM"
+    );
 }

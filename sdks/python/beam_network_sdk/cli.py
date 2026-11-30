@@ -15,7 +15,14 @@ import click
 import httpx
 
 from beam_network_sdk import BEAM_DEV_URL, BEAM_PROD_URL, BeamSDK, __version__
-from beam_network_sdk.exceptions import BeamTransferFailedError
+from beam_network_sdk.exceptions import (
+    ApiKeyInvalidError,
+    BeamAPIError,
+    BeamTransferFailedError,
+    BillingAccountNotLinkedError,
+    InsufficientCreditsError,
+    PermissionRequiredError,
+)
 from beam_network_sdk.models import (
     CallbackConfig,
     DestConfig,
@@ -558,7 +565,6 @@ async def _s3_transfer(
                     secret_access_key=aws_secret_key,
                 )
             ],
-            expires_in=3600,
         )
         if not result.success:
             click.echo(f"Error creating transfer: {result.error}", err=True)
@@ -656,7 +662,6 @@ async def _r2_transfer(
                     secret_access_key=r2_secret_key,
                 )
             ],
-            expires_in=3600,
         )
         if not result.success:
             click.echo(f"Error creating transfer: {result.error}", err=True)
@@ -1682,6 +1687,8 @@ async def _multi_transfer(
                     progressive_mode=progressive,
                 )
             except Exception as exc:
+                if refusal_text(exc) is not None:
+                    raise
                 click.echo(f"  ERROR creating transfer: {exc}", err=True)
                 continue
 
@@ -1954,6 +1961,35 @@ def wait_for_transfer(
     asyncio.run(run())
 
 
+def _format_credits(credits: float) -> str:
+    text = f"{credits:.2f}".rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
+def refusal_text(error: BaseException) -> str | None:
+    if isinstance(error, InsufficientCreditsError):
+        required = error.credits_required
+        available = error.credits_available
+        if required is not None and available is not None:
+            amounts = (
+                f"needs {_format_credits(required)} credits, {_format_credits(available)} available"
+            )
+        elif required is not None:
+            amounts = f"needs {_format_credits(required)} credits"
+        elif available is not None:
+            amounts = f"{_format_credits(available)} credits available"
+        else:
+            amounts = error.detail
+        reason = f" ({error.reason})" if error.reason else ""
+        return f"insufficient_credits: {amounts}{reason}"
+    if isinstance(error, PermissionRequiredError):
+        missing = f"the API key lacks {error.permission}" if error.permission else error.detail
+        return f"permission_required: {missing}"
+    if isinstance(error, (BillingAccountNotLinkedError, ApiKeyInvalidError)):
+        return f"{error.code}: {error.detail}"
+    return None
+
+
 def main() -> None:
     """Entry point for the CLI."""
 
@@ -1962,6 +1998,12 @@ def main() -> None:
     except BeamTransferFailedError as exc:
         # BeamCore's error_message is printed unchanged, e.g. "destination_access_denied: ...".
         click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except BeamAPIError as exc:
+        refusal = refusal_text(exc)
+        if refusal is None:
+            raise
+        click.echo(f"Error: {refusal}", err=True)
         sys.exit(1)
 
 

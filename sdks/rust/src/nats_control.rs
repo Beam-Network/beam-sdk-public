@@ -48,6 +48,21 @@ pub(crate) type IntegritySignHandler = Arc<
         + Sync,
 >;
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeamWarning {
+    pub code: String,
+    pub message: String,
+    pub detail: Option<Value>,
+}
+
+pub(crate) type WarningCallback = Arc<dyn Fn(BeamWarning) + Send + Sync>;
+
+#[derive(Default)]
+struct WarningSink {
+    callback: StdMutex<Option<WarningCallback>>,
+    reported: StdMutex<HashMap<String, String>>,
+}
+
 /// A message delivered to a subscription.
 pub(crate) struct InboundMessage {
     pub payload: Bytes,
@@ -154,6 +169,7 @@ struct NatsControlInner {
     recovery: Mutex<RecoveryState>,
     recovery_signers: StdMutex<HashMap<u64, Arc<SignerStop>>>,
     next_signer_id: AtomicU64,
+    warnings: WarningSink,
 }
 
 #[derive(Default)]
@@ -219,6 +235,7 @@ impl RouteRecoverySignerHandle {
 struct AuthTokenState {
     token: Option<String>,
     expires_at: u64,
+    client_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -245,6 +262,8 @@ pub(crate) struct ReplyEnvelope {
     #[serde(default)]
     error: Option<Value>,
     #[serde(default)]
+    warnings: Option<Value>,
+    #[serde(default)]
     runtime_epoch: Option<String>,
     #[serde(default)]
     transport_epoch: Option<String>,
@@ -262,6 +281,8 @@ struct AuthResolveResponse {
 #[derive(Debug, Deserialize)]
 struct JwtClaims {
     exp: u64,
+    #[serde(default)]
+    client_id: String,
 }
 
 /// Connection plan for a lifecycle URL, kept separate so it can be verified without a broker.
@@ -273,6 +294,7 @@ pub(crate) fn connect_options(
     let mut options = async_nats::ConnectOptions::new()
         .user_and_password(key_prefix.to_string(), api_key.to_string())
         .name(format!("beam-rust-sdk-{key_prefix}"))
+        .custom_inbox_prefix(format!("_INBOX.c.{key_prefix}"))
         .max_reconnects(SDK_MAX_RECONNECTS)
         .reconnect_delay_callback(|attempt| {
             let capped = attempt.min(6) as u32;
@@ -435,7 +457,62 @@ impl NatsControl {
                 recovery: Mutex::new(RecoveryState::default()),
                 recovery_signers: StdMutex::new(HashMap::new()),
                 next_signer_id: AtomicU64::new(0),
+                warnings: WarningSink::default(),
             }),
+        }
+    }
+
+    pub(crate) fn set_warning_handler(&self, callback: WarningCallback) {
+        if let Ok(mut guard) = self.inner.warnings.callback.lock() {
+            *guard = Some(callback);
+        }
+    }
+
+    fn report_warnings(&self, warnings: Option<&Value>) {
+        let Some(entries) = warnings.and_then(Value::as_array) else {
+            return;
+        };
+        let callback = self
+            .inner
+            .warnings
+            .callback
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let Some(callback) = callback else {
+            return;
+        };
+        for entry in entries {
+            let text = |name: &str| {
+                entry
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            let (Some(code), Some(message)) = (text("code"), text("message")) else {
+                continue;
+            };
+            let repeated = match self.inner.warnings.reported.lock() {
+                Ok(mut reported) => {
+                    reported.insert(code.clone(), message.clone()).as_deref()
+                        == Some(message.as_str())
+                }
+                Err(_) => false,
+            };
+            if repeated {
+                continue;
+            }
+            let warning = BeamWarning {
+                code,
+                message,
+                detail: entry.get("detail").filter(|detail| detail.is_object()).cloned(),
+            };
+            let callback = callback.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(warning)));
+            });
         }
     }
 
@@ -591,6 +668,7 @@ impl NatsControl {
             Err(error) => return AttemptOutcome::Fail(BeamApiError::Nats(error.to_string())),
         };
         self.observe_runtime_epochs(shard_id, &decoded).await;
+        self.report_warnings(decoded.warnings.as_ref());
         if decoded.ok {
             if message_type == "runtime.hello" {
                 let mut state = self.inner.recovery.lock().await;
@@ -1335,14 +1413,15 @@ impl NatsControl {
             let mut low = 1usize;
             let mut high = routes.len() - offset;
             let mut accepted = 0usize;
+            let mut count = high;
             while low <= high {
-                let count = (low + high) / 2;
                 if encoded_size(&routes[offset..offset + count])? <= target_payload_bytes {
                     accepted = count;
                     low = count + 1;
                 } else {
                     high = count - 1;
                 }
+                count = (low + high) / 2;
             }
             if accepted == 0 {
                 let size = encoded_size(&routes[offset..offset + 1])?;
@@ -1360,6 +1439,20 @@ impl NatsControl {
     }
 
     async fn auth_token(&self) -> Result<String, BeamApiError> {
+        Ok(self.auth_claims().await?.0)
+    }
+
+    /// The `client_id` claim of the SDK auth token: the identity transfer ids are derived under.
+    pub(crate) async fn client_id(&self) -> Result<String, BeamApiError> {
+        let (_, client_id) = self.auth_claims().await?;
+        if client_id.is_empty() {
+            return Err(BeamApiError::Nats("SDK auth token has no client_id".to_string()));
+        }
+        Ok(client_id)
+    }
+
+    /// The cached auth token and its `client_id` claim, resolving a fresh token when needed.
+    async fn auth_claims(&self) -> Result<(String, String), BeamApiError> {
         let mut guard = self.inner.auth_token.lock().await;
         if let Some(token) = &guard.token {
             if guard
@@ -1367,7 +1460,7 @@ impl NatsControl {
                 .saturating_sub(AUTH_TOKEN_REFRESH_SAFETY_SECONDS)
                 > unix_now()
             {
-                return Ok(token.clone());
+                return Ok((token.clone(), guard.client_id.clone()));
             }
         }
         let subject = self.auth_subject();
@@ -1395,8 +1488,9 @@ impl NatsControl {
                     };
                     let claims = decode_jwt_claims(&token)?;
                     guard.expires_at = claims.exp;
+                    guard.client_id = claims.client_id.clone();
                     guard.token = Some(token.clone());
-                    return Ok(token);
+                    return Ok((token, claims.client_id));
                 }
                 Ok(Err(message)) => BeamApiError::Nats(message),
                 Err(_) => BeamApiError::Nats(format!("NATS auth resolve timed out: {subject}")),
@@ -1530,11 +1624,56 @@ fn lifecycle_error(status: u16, error: Option<&Value>) -> BeamApiError {
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    BeamApiError::Lifecycle {
-        status,
-        code: field("code"),
-        message: field("message"),
-        body,
+    let detail = |name: &str| {
+        error
+            .and_then(|error| error.get("detail"))
+            .and_then(|detail| detail.get(name))
+    };
+    let detail_text = |name: &str| {
+        detail(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let amount = |name: &str| {
+        detail(name)
+            .and_then(Value::as_f64)
+            .filter(|amount| amount.is_finite())
+    };
+    let code = field("code");
+    let message = field("message");
+    let refusal_message = message
+        .clone()
+        .filter(|message| !message.is_empty())
+        .or_else(|| code.clone())
+        .unwrap_or_default();
+    match code.clone().unwrap_or_default().as_str() {
+        "insufficient_credits" => BeamApiError::InsufficientCredits {
+            status,
+            message: refusal_message,
+            credits_required: amount("credits_required"),
+            credits_available: amount("credits_available"),
+            reason: detail_text("reason"),
+        },
+        "billing_account_not_linked" => BeamApiError::BillingAccountNotLinked {
+            status,
+            message: refusal_message,
+        },
+        "api_key_invalid" => BeamApiError::ApiKeyInvalid {
+            status,
+            message: refusal_message,
+        },
+        "permission_required" => BeamApiError::PermissionRequired {
+            status,
+            message: refusal_message,
+            permission: detail_text("permission"),
+        },
+        _ => BeamApiError::Lifecycle {
+            status,
+            code,
+            message,
+            body,
+        },
     }
 }
 
@@ -1865,6 +2004,7 @@ pub(crate) mod testing {
         pub failing_types: StdMutex<HashMap<String, usize>>,
         pub auth_token_exp: AtomicU64,
         pub request_hook: StdMutex<Option<RequestHook>>,
+        pub reply_warnings: StdMutex<Option<Value>>,
     }
 
     impl FakeBroker {
@@ -1879,6 +2019,7 @@ pub(crate) mod testing {
                 failing_types: StdMutex::new(HashMap::new()),
                 auth_token_exp: AtomicU64::new(unix_now() + 3_600),
                 request_hook: StdMutex::new(None),
+                reply_warnings: StdMutex::new(None),
             })
         }
 
@@ -1919,6 +2060,9 @@ pub(crate) mod testing {
         }
     }
 
+    /// The `client_id` claim every fake broker auth token carries.
+    pub(crate) const TEST_CLIENT_ID: &str = "11111111-1111-4111-8111-111111111111";
+
     pub(crate) fn unsigned_test_jwt(exp: u64) -> String {
         let encode = |value: Value| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
@@ -1926,7 +2070,7 @@ pub(crate) mod testing {
         format!(
             "{}.{}.signature",
             encode(json!({"alg": "none", "typ": "JWT"})),
-            encode(json!({"token_type": "beam-sdk-auth", "exp": exp}))
+            encode(json!({"token_type": "beam-sdk-auth", "client_id": TEST_CLIENT_ID, "exp": exp}))
         )
     }
 
@@ -1967,7 +2111,7 @@ pub(crate) mod testing {
                     hook(&message_type, &envelope["payload"]).await;
                 }
                 let responder = self.responder.lock().unwrap().clone();
-                let reply = match responder(&message_type, &envelope["payload"]) {
+                let mut reply = match responder(&message_type, &envelope["payload"]) {
                     Ok(payload) => json!({
                         "ok": true, "status": 200, "payload": payload,
                         "runtime_epoch": "runtime-test", "transport_epoch": "transport-test",
@@ -1977,6 +2121,9 @@ pub(crate) mod testing {
                         "runtime_epoch": "runtime-test", "transport_epoch": "transport-test",
                     }),
                 };
+                if let Some(warnings) = self.reply_warnings.lock().unwrap().clone() {
+                    reply["warnings"] = warnings;
+                }
                 Ok(Bytes::from(
                     to_vec_named(&reply).map_err(|error| error.to_string())?,
                 ))
@@ -2067,6 +2214,7 @@ mod recovery_tests {
         );
         assert!(tls.contains("\"tls_first\": true"), "{tls}");
         assert!(tls.contains("\"tls_required\": true"), "{tls}");
+        assert!(tls.contains("\"inbox_prefix\": \"_INBOX.c.k\""), "{tls}");
         let upper = format!("{:?}", connect_options("TLS://gateway:4222", "k", "k"));
         assert!(upper.contains("\"tls_first\": true"));
         let plain = format!("{:?}", connect_options("nats://127.0.0.1:4222", "k", "k"));
@@ -2142,6 +2290,7 @@ mod recovery_tests {
                     status: 200,
                     payload: None,
                     error: None,
+                    warnings: None,
                     runtime_epoch: Some("runtime-b".to_string()),
                     transport_epoch: Some("transport-b".to_string()),
                 },
@@ -2583,6 +2732,16 @@ mod transport_tests {
     }
 
     #[tokio::test]
+    async fn client_id_comes_from_the_resolved_auth_token() {
+        let broker = FakeBroker::new(Arc::new(|_, _| Ok(json!({}))));
+        let control = fake_control(broker.clone(), 1024 * 1024);
+        assert_eq!(control.client_id().await.unwrap(), TEST_CLIENT_ID);
+        assert_eq!(control.client_id().await.unwrap(), TEST_CLIENT_ID);
+        assert_eq!(broker.auth_resolves.load(Ordering::SeqCst), 1);
+        assert!(broker.requests().is_empty());
+    }
+
+    #[tokio::test]
     async fn lifecycle_errors_expose_the_reply_error_body() {
         let broker = FakeBroker::new(Arc::new(|_, _| {
             Err((
@@ -2610,6 +2769,184 @@ mod transport_tests {
             other => panic!("unexpected error: {other:?}"),
         }
         assert_eq!(broker.requests().len(), 1, "4xx replies are not retried");
+    }
+
+    async fn refusal(status: u16, error: Value) -> BeamApiError {
+        let broker = FakeBroker::new(Arc::new(move |_, _| Err((status, error.clone()))));
+        let control = fake_control(broker.clone(), 1024 * 1024);
+        let failure = control
+            .request_value("transfer.create", json!({}), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(broker.requests().len(), 1, "refusals are not retried");
+        failure
+    }
+
+    #[tokio::test]
+    async fn insufficient_credits_refusals_carry_the_amounts() {
+        let error = refusal(
+            402,
+            json!({
+                "code": "insufficient_credits",
+                "message": "transfer needs an estimated 3.5 credits; the organization has 1.25",
+                "detail": {
+                    "credits_required": 3.5,
+                    "credits_available": 1.25,
+                    "reason": "pool_exhausted",
+                },
+            }),
+        )
+        .await;
+        assert_eq!(error.safe_code(), "insufficient_credits:status=402");
+        assert_eq!(
+            error.to_string(),
+            "insufficient_credits: transfer needs an estimated 3.5 credits; the organization has 1.25"
+        );
+        match error {
+            BeamApiError::InsufficientCredits {
+                status,
+                message,
+                credits_required,
+                credits_available,
+                reason,
+            } => {
+                assert_eq!(status, 402);
+                assert_eq!(
+                    message,
+                    "transfer needs an estimated 3.5 credits; the organization has 1.25"
+                );
+                assert_eq!(credits_required, Some(3.5));
+                assert_eq!(credits_available, Some(1.25));
+                assert_eq!(reason.as_deref(), Some("pool_exhausted"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let unknown = refusal(
+            402,
+            json!({
+                "code": "insufficient_credits",
+                "message": "organization credit balance is exhausted",
+                "detail": {"credits_required": null, "credits_available": 0},
+            }),
+        )
+        .await;
+        match unknown {
+            BeamApiError::InsufficientCredits {
+                credits_required,
+                credits_available,
+                reason,
+                ..
+            } => {
+                assert_eq!(credits_required, None);
+                assert_eq!(credits_available, Some(0.0));
+                assert_eq!(reason, None);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn billing_key_and_permission_refusals_are_typed() {
+        match refusal(
+            402,
+            json!({
+                "code": "billing_account_not_linked",
+                "message": "this API key is not linked to a billing account",
+            }),
+        )
+        .await
+        {
+            BeamApiError::BillingAccountNotLinked { status, message } => {
+                assert_eq!(status, 402);
+                assert_eq!(message, "this API key is not linked to a billing account");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        for expected in [401, 403] {
+            match refusal(
+                expected,
+                json!({"code": "api_key_invalid", "message": "API key is expired"}),
+            )
+            .await
+            {
+                BeamApiError::ApiKeyInvalid { status, message } => {
+                    assert_eq!(status, expected);
+                    assert_eq!(message, "API key is expired");
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+        }
+        match refusal(
+            403,
+            json!({
+                "code": "permission_required",
+                "message": "API key lacks transfers:create",
+                "detail": {"permission": "transfers:create"},
+            }),
+        )
+        .await
+        {
+            BeamApiError::PermissionRequired {
+                status, permission, ..
+            } => {
+                assert_eq!(status, 403);
+                assert_eq!(permission.as_deref(), Some("transfers:create"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert!(matches!(
+            refusal(
+                409,
+                json!({"code": "route_generation_mismatch", "message": "stale"})
+            )
+            .await,
+            BeamApiError::Lifecycle { status: 409, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn credits_low_warnings_reach_the_handler_once_per_message() {
+        let broker = FakeBroker::new(Arc::new(|_, _| Ok(json!({"success": true}))));
+        let control = fake_control(broker.clone(), 1024 * 1024);
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        control.set_warning_handler(Arc::new(move |warning: BeamWarning| {
+            let _ = sender.send(warning);
+        }));
+        for remaining in ["4.5", "4.5", "3"] {
+            *broker.reply_warnings.lock().unwrap() = Some(json!([{
+                "code": "credits_low",
+                "message": format!("Credit balance is low: {remaining} credits remaining."),
+                "detail": {"remaining": remaining.parse::<f64>().unwrap(), "low_threshold": 5},
+            }]));
+            control
+                .request_value("transfer.status", json!({}), None, None)
+                .await
+                .unwrap();
+        }
+        let mut messages = Vec::new();
+        for _ in 0..2 {
+            let warning = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(warning.code, "credits_low");
+            assert_eq!(warning.detail.as_ref().unwrap()["low_threshold"], 5);
+            messages.push(warning.message);
+        }
+        messages.sort();
+        assert_eq!(
+            messages,
+            [
+                "Credit balance is low: 3 credits remaining.",
+                "Credit balance is low: 4.5 credits remaining.",
+            ]
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), receiver.recv())
+                .await
+                .is_err(),
+            "a repeated warning is not reported again"
+        );
     }
 
     fn route(index: u64, bytes: usize) -> Value {

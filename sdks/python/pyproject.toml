@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "beam-network-sdk"
-version = "0.13.4"
+version = "0.17.0"
 description = "Client SDK for the BEAM decentralized data pipeline"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -47,7 +47,37 @@ r2 = [
 gcs = [
     "google-cloud-storage>=2.16.0,<4.0",
 ]
+media = [
+    "cryptography>=42.0,<47.0",
+]
+# Server-side participants. aiortc depends on PyAV, whose binary wheels bundle an FFmpeg built
+# with GPL libraries (libx264, libx265): installing this extra from wheels pulls GPL code into
+# your environment. To avoid it, build PyAV from source against an LGPL FFmpeg with libopus and
+# libvpx only (examples/server-voice-agent/action/Containerfile does).
+# Python 3.11+ (aiortc 1.16).
+media-rtc = [
+    "beam-network-sdk[media]",
+    "aiortc>=1.16.0,<1.17",
+]
+# The bot kit (beam_network_sdk.media.bot): media-rtc plus numpy (BSD-3-Clause) for mixing.
+# Same PyAV licence note as media-rtc.
+media-bot = [
+    "beam-network-sdk[media-rtc]",
+    "numpy>=1.24,<3.0",
+]
+# Local speech to text for the kit's ai brick: faster-whisper (MIT; CTranslate2 MIT, tokenizers
+# and huggingface-hub Apache-2.0, onnxruntime MIT).
+media-bot-whisper = [
+    "beam-network-sdk[media-bot]",
+    "faster-whisper>=1.0,<2.0",
+]
+# aiortc 1.16 needs Python 3.11+: on 3.10 the dev extra leaves it out and the participant and
+# bot kit tests are skipped (the rest of the SDK supports 3.10).
 dev = [
+    "cryptography>=42.0,<47.0",
+    "aiortc>=1.16.0,<1.17; python_version >= '3.11'",
+    "numpy>=1.24,<3.0",
+    "pytest>=8.0",
     "ruff>=0.4.0",
     "mypy>=1.10",
 ]
@@ -74,3 +104,8 @@ ignore_missing_imports = true
 warn_unused_ignores = false
 warn_return_any = true
 warn_unused_configs = true
+
+[tool.hatch.build.targets.sdist]
+# The vendoring record of the media contract vectors stays in the repository, as it stays out of
+# the public mirror.
+exclude = ["tests/vectors/media/MEDIA_CONTRACTS_SOURCE"]

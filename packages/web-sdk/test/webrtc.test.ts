@@ -7,7 +7,7 @@ import {
   normalizeIceServers,
   requirePeerConnection,
   waitForIceGathering,
-} from "../src/rooms/webrtc.js";
+} from "../src/core/webrtc.js";
 import { FakeMediaStream, FakePeerConnection, installWebrtcFakes } from "./helpers.js";
 
 describe("requirePeerConnection", () => {

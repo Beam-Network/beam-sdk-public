@@ -6,7 +6,7 @@ import {
   BeamTimeoutError,
 } from "../core/errors/index.js";
 import { EventEmitter } from "../core/events/index.js";
-import { requirePeerConnection } from "../rooms/webrtc.js";
+import { requirePeerConnection } from "../core/webrtc.js";
 import {
   array,
   asError,
@@ -16,23 +16,31 @@ import {
   idempotencyKey,
   identifier,
   inputId,
+  mediaAccess,
   membership,
   object,
+  protocolError,
   publication,
+  STREAM_WINDOW,
+  streamResourceId,
   text,
 } from "./protocol.js";
 import { MediaSession, Subscription } from "./resources.js";
+import { StreamSubscription, StreamUpload } from "./streams.js";
 import { AgentTransport } from "./transport.js";
 import type {
   AgentBroadcast,
   AgentChannel,
   AgentChannelScope,
+  AgentMediaAccess,
   AgentMediaSession,
   AgentMembership,
   AgentPublication,
   AgentPublishMediaOptions,
   AgentRequestOptions,
   AgentSession,
+  AgentStreamSubscription,
+  AgentStreamUpload,
   AgentSubscription,
   WebAgentEvents,
   WebAgentOptions,
@@ -100,24 +108,58 @@ export class WebAgent extends EventEmitter<WebAgentEvents> {
   getChannel(scope: AgentChannelScope, options?: AgentRequestOptions): Promise<AgentChannel> {
     return this.#transport.request("channel.get", this.#scope(scope), channel, options);
   }
+  /** A stream subscription binds the first stream that starts after it is ready and ends at its end-of-stream. */
+  subscribe(scope: AgentChannelScope, kind: "stream", options?: AgentRequestOptions): Promise<AgentStreamSubscription>;
   subscribe(
     scope: AgentChannelScope,
     kind: "message" | "media",
     options?: AgentRequestOptions,
-  ): Promise<AgentSubscription> {
-    if (kind !== "message" && kind !== "media")
-      throw new BeamConfigError("This client supports message and media subscriptions.");
+  ): Promise<AgentSubscription>;
+  subscribe(
+    scope: AgentChannelScope,
+    kind: "message" | "media" | "stream",
+    options?: AgentRequestOptions,
+  ): Promise<AgentSubscription | AgentStreamSubscription>;
+  subscribe(
+    scope: AgentChannelScope,
+    kind: "message" | "media" | "stream",
+    options?: AgentRequestOptions,
+  ): Promise<AgentSubscription | AgentStreamSubscription> {
+    if (kind !== "message" && kind !== "media" && kind !== "stream")
+      throw new BeamConfigError("This client supports message, media, and stream subscriptions.");
     const fields = this.#scope(scope);
-    return this.#transport.request(
+    return this.#transport.request<AgentSubscription | AgentStreamSubscription>(
       "channel.subscribe",
       { ...fields, kind },
       (value) => {
         const data = object(value);
         if (data.kind !== kind) throw new BeamConfigError("The channel kind does not match the subscription.");
-        return new Subscription(this.#transport, identifier(data.resourceId), fields, kind);
+        return kind === "stream"
+          ? new StreamSubscription(this.#transport, streamResourceId(data.resourceId), fields)
+          : new Subscription(this.#transport, identifier(data.resourceId), fields, kind);
       },
       options,
       (value) => this.#transport.control("channel.unsubscribe", { resourceId: identifier(object(value).resourceId) }),
+    );
+  }
+  /**
+   * Opens one outgoing byte stream. Write with `write()` or `writable`, then `finish()`.
+   * Nothing is retried: after an interruption, decide whether to publish again.
+   */
+  openStream(scope: AgentChannelScope, options?: AgentRequestOptions): Promise<AgentStreamUpload> {
+    const fields = this.#scope(scope);
+    return this.#transport.request(
+      "stream.open",
+      fields,
+      (value) => {
+        const data = object(value);
+        const credit = data.credit;
+        if (!Number.isSafeInteger(credit) || (credit as number) <= 0 || (credit as number) > STREAM_WINDOW)
+          throw protocolError();
+        return new StreamUpload(this.#transport, streamResourceId(data.resourceId), fields, credit as number);
+      },
+      options,
+      (value) => this.#transport.control("stream.cancel", { resourceId: identifier(object(value).resourceId) }),
     );
   }
   publishMessage(
@@ -184,6 +226,55 @@ export class WebAgent extends EventEmitter<WebAgentEvents> {
       subscription,
     );
   }
+  /**
+   * Direct access to a room media channel's v2 session (Web Agent `media.access`):
+   * a member token minted with this Web Agent's room credentials, the directory
+   * URL and, on an E2EE (MLS) channel, the `beam-media-keys/v1` document with
+   * this browser session's own sender slot. Media then flows browser to Worker
+   * (`Call`, `Stage`, `Player` with `memberMediaAccess`); the Web Agent stays
+   * out of the media path. Calling it again on the same subscription keeps the slot.
+   *
+   * The token's identity is `member:<member_id>/b-<clientId>`, or
+   * `member:<member_id>/b-<subscription>` without `clientId`. Pass a stable
+   * per-device id (`[a-z0-9-]{1,32}`, kept across page loads): a reload then
+   * replaces its previous connection cleanly instead of leaving a ghost
+   * participant until it times out. `clientId` requires a Web Agent advertising
+   * `room-media-direct/v1`; older agents refuse the field.
+   */
+  mediaAccess(
+    subscription: AgentSubscription,
+    options: AgentRequestOptions & { role?: "subscribe" | "publish" | "admin"; clientId?: string } = {},
+  ): Promise<AgentMediaAccess> {
+    const { role, clientId, ...request } = options;
+    if (clientId !== undefined && !/^[a-z0-9-]{1,32}$/.test(clientId))
+      throw new BeamConfigError("`clientId` must match [a-z0-9-]{1,32}.");
+    return this.#transport.request(
+      "media.access",
+      {
+        ...this.#subscriptionScope(subscription),
+        ...(role ? { role } : {}),
+        ...(clientId ? { clientId } : {}),
+      },
+      mediaAccess,
+      request,
+    );
+  }
+
+  /** A fresh `beam-media-keys/v1` document with the same sender pair (Web Agent `media.keys`). */
+  mediaKeys(subscription: AgentSubscription, options: AgentRequestOptions = {}): Promise<unknown> {
+    return this.#transport.request("media.keys", this.#subscriptionScope(subscription), (value) => value, options);
+  }
+
+  #subscriptionScope(subscription: AgentSubscription): AgentChannelScope & Record<string, unknown> {
+    if (
+      !(subscription instanceof Subscription) ||
+      !subscription.ownedBy(this.#transport) ||
+      subscription.kind !== "media"
+    )
+      throw new BeamConfigError("Direct media access requires this client's media subscription.");
+    return { ...this.#scope(subscription.scope), resourceId: subscription.id };
+  }
+
   #scope(scope: AgentChannelScope): AgentChannelScope & Record<string, unknown> {
     return { roomId: inputId(scope.roomId), channelId: inputId(scope.channelId) };
   }

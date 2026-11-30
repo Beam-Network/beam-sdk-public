@@ -6,9 +6,9 @@ It has zero runtime dependencies and is available from the package root,
 `@beam-network/web-sdk/web-agent`, and the existing script-tag global as
 `Beam.WebAgent`.
 
-This client supports room admission, channel discovery, messages, and media.
-Byte-stream methods are deliberately absent while Web/normal stream compatibility
-is deferred.
+This client supports room admission, channel discovery, messages, byte streams,
+and media. Byte streams interoperate with normal Beam agents: every room stream,
+from a Web Agent or a normal agent, uses the same protected stream format.
 There are no room/channel administration methods.
 
 ## Connect and join
@@ -106,6 +106,72 @@ Payloads are strings (UTF-8) or `Uint8Array`, from 1 through 65,536 bytes.
 Delivery payloads are always `Uint8Array`. Public results contain publication IDs
 and delivery counts; private routing fields and internal receipts are omitted.
 
+## Byte streams
+
+A stream channel carries ordered bytes from one publisher, with an explicit end.
+
+```ts
+const scope = { roomId, channelId: streamChannelId };
+
+// Receive: subscribe before the publisher starts.
+const incoming = await agent.subscribe(scope, "stream");
+incoming.on("error", (error) => showError(error.code, error.message));
+await incoming.ready;
+const blob = await new Response(incoming.readable).blob(); // resolves at end-of-stream
+
+// Publish: write incrementally, then finish.
+const upload = await agent.openStream(scope);
+await file.stream().pipeTo(upload.writable); // closing the sink finishes the stream
+const result = await upload.finish(); // { id, bytes }
+// or: await upload.write(bytes); ...; await upload.finish();
+```
+
+**Receiving.** A stream subscription binds the first stream that starts after it
+is ready and ends at that stream's end-of-stream. Subscribing while a stream is
+already in progress fails with `conflict`; there is no replay or resume. To
+receive the next stream, subscribe again. `readable` closes only after the
+publisher's authenticated end-of-stream; any other ending (a truncated stream,
+`close()`, a disconnect, or a server error) errors the readable instead, so a
+partial stream never looks complete. A truncated stream fails with
+`unavailable` and a message saying the received bytes are incomplete.
+
+**Backpressure.** The Web Agent grants each reader a 1 MiB window. The SDK
+returns credit only for bytes the application has read from `readable`, in
+batches of 256 KiB. The Web Agent does not slow the publisher for one reader: a
+reader that falls more than about 768 KiB behind (the window less one
+unreturned batch) is closed with `resource_exhausted` (slow consumer), while
+other readers of the same stream continue. A refused or lost credit return does
+not fail the stream by itself; if credit is really missing, the Web Agent ends
+the subscription as a slow consumer. Read
+promptly, or buffer in the application if it must pause.
+
+**Publishing.** `openStream` returns an upload with a 1 MiB initial credit.
+`write()` splits data into frames of at most 64 KiB, sends them only within
+credit granted by the Web Agent and while the socket buffer is below 768 KiB,
+and resolves when every byte is sent, not when receivers have it. Writes are
+ordered. `finish()` waits for pending writes, sends end-of-stream, and resolves
+with the publication result once the Web Agent reports completion. Writes after
+`finish()` are refused. An upload that sends nothing for 30 seconds is closed by
+the Web Agent with `timeout`. An empty stream is `openStream` then `finish`.
+
+**Cancellation.** `upload.cancel()` (or aborting `writable`, or aborting the
+`signal` passed to `write` or `finish`) rejects pending writes and cancels the remote
+publication where still active. An aborted write cancels the whole upload, since
+part of its data may already be sent. `incoming.close()` (or cancelling `readable`)
+unsubscribes this client only; other clients of the same Web Agent keep their
+own subscriptions to the same stream.
+
+**Uncertain outcome.** If the connection drops after `finish()` but before the
+result arrives, `finish()` rejects with `network` and the outcome is unknown:
+receivers either got the whole stream with its end-of-stream or saw a
+truncated stream. The SDK never republishes a stream automatically; decide in
+the application whether to send it again.
+
+Stream bytes are binary WebSocket frames over the same authenticated
+connection. Each credit return uses one of the session's request IDs, so one
+connection receives about 1 GiB of stream bytes before it must be renewed by
+reconnecting.
+
 ## Publish and watch media
 
 ```ts
@@ -155,6 +221,14 @@ Requests accept `signal` and `timeoutMs`. Signals cancel setup/request work; the
 are not lifetime signals after a media session or subscription is returned. Use
 its `close()` method for that. The default request deadline is 30 seconds.
 
+Per transport:
+
+| Transport | Interrupted connection                                     | Cancellation                                    | Uncertain outcome                                           |
+| --------- | ---------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------- |
+| Messages  | Subscription closes with `network`; resubscribe, no replay | Request `signal`; `close()` unsubscribes        | Publication may have committed; reuse the idempotency key   |
+| Streams   | Readable and upload error with `network`; no resume        | `close()` / `cancel()` / readable or sink abort | `finish()` rejects; receivers saw all or a truncated stream |
+| Media     | Peer closes; recreate publisher or viewer                  | Setup `signal`; `close()`                       | No automatic republish                                      |
+
 An aborted or timed-out request is not automatically retried: admission or a
 publication may already have committed. Pending cancellation responses remain
 tracked so late-created resources can be released. If the original result stays
@@ -185,6 +259,7 @@ node examples/web-agent/server.mjs
 
 Open `http://127.0.0.1:8088`. Configure the standalone Web Agent with
 `--origins http://127.0.0.1:8088`, provide its WebSocket URL and instance credential,
-and join an existing room. The page supports channel discovery, messages, camera
-and screen publishing, viewing, and independent cleanup. It does not persist
+and join an existing room. The page supports channel discovery, messages, file
+streams (send a file, download a received stream), camera and screen publishing,
+viewing, and independent cleanup. It does not persist
 credentials or invitations. The static server listens only on loopback.

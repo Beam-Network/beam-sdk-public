@@ -9,6 +9,7 @@ import {
 } from "../core/errors/index.js";
 import {
   asError,
+  decodeFrame,
   duration,
   identifier,
   inputId,
@@ -27,7 +28,11 @@ interface Pending {
 export interface WireResource {
   event(type: string, data: unknown, error: unknown): void;
   disconnected(reason: BeamError): void;
+  /** Binary stream payload addressed to this resource. Resources without it reject frames. */
+  frame?(sequence: number, payload: Uint8Array): void;
 }
+/** Binary frames wait below this mark, leaving buffer room for control messages. */
+export const BINARY_BUFFER_MARK = 768 << 10;
 
 /** Internal transport: never exposes a generic command executor in package exports. */
 export class AgentTransport {
@@ -129,8 +134,19 @@ export class AgentTransport {
           socket.onmessage = (event) => {
             if (this.#socket !== socket) return;
             try {
-              if (typeof event.data !== "string" || new TextEncoder().encode(event.data).length > 256 << 10)
-                throw protocolError();
+              if (typeof event.data !== "string") {
+                const data: unknown = event.data;
+                if (!this.#connected || !(data instanceof ArrayBuffer || ArrayBuffer.isView(data)))
+                  throw protocolError();
+                const frame = decodeFrame(data);
+                const resource = this.resources.get(frame.resourceId);
+                // Frames queued before a local close may still arrive; they belong to no one.
+                if (!resource) return;
+                if (!resource.frame) throw protocolError();
+                resource.frame(frame.sequence, frame.payload);
+                return;
+              }
+              if (new TextEncoder().encode(event.data).length > 256 << 10) throw protocolError();
               const wire = object(JSON.parse(event.data));
               const type = text(wire.type);
               if (!this.#connected) {
@@ -243,6 +259,21 @@ export class AgentTransport {
       socket.send(body);
     } catch {
       throw new BeamNetworkError("Web Agent request could not be sent.");
+    }
+  }
+  /** Bytes queued in the WebSocket, or Infinity when no socket is open. */
+  get bufferedAmount(): number {
+    const socket = this.#socket;
+    return this.#connected && socket && socket.readyState === 1 ? socket.bufferedAmount : Infinity;
+  }
+  sendBinary(frame: Uint8Array): void {
+    const socket = this.#socket;
+    if (!this.#connected || !socket || socket.readyState !== 1)
+      throw new BeamNetworkError("Connect to the Web Agent before sending stream bytes.");
+    try {
+      socket.send(frame);
+    } catch {
+      throw new BeamNetworkError("Web Agent stream bytes could not be sent.");
     }
   }
   control(type: string, fields: Record<string, unknown>): void {

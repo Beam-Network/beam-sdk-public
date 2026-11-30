@@ -48,10 +48,7 @@ export type {
   AuthorizedSession,
   BeamSessionContext,
   BeamUpstream,
-  CreateRoomInput,
   CreateTransferInput,
-  RoomMedia,
-  RoomRecord,
   TransferProgressRecord,
   TransferRecord,
 } from "./types.js";

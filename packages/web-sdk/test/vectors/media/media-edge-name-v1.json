@@ -1,0 +1,148 @@
+{
+  "channel_ingest": [
+    {
+      "channel_id": "mch_0123456789abcdefghijklmnop",
+      "domain": "example.net",
+      "key": "bsk_2Eloz0SusnAtfoup06CSyDuXp7V_tBT8x21SfWN9RpM",
+      "hostname": "0123456789abcdefghijklmnop.ingest.example.net",
+      "urls": {
+        "whip_url": "https://ingest.example.net/v1/channels/mch_0123456789abcdefghijklmnop/whip",
+        "rtmp_server_url": "rtmp://0123456789abcdefghijklmnop.ingest.example.net:1935/live",
+        "srt_url": "srt://0123456789abcdefghijklmnop.ingest.example.net:9000?streamid=#!::r=mch_0123456789abcdefghijklmnop,m=publish,s=bsk_2Eloz0SusnAtfoup06CSyDuXp7V_tBT8x21SfWN9RpM"
+      }
+    },
+    {
+      "channel_id": "mch_0123456789abcdefghijklmnop",
+      "domain": "example.net",
+      "key": null,
+      "hostname": "0123456789abcdefghijklmnop.ingest.example.net",
+      "urls": {
+        "whip_url": "https://ingest.example.net/v1/channels/mch_0123456789abcdefghijklmnop/whip",
+        "rtmp_server_url": "rtmp://0123456789abcdefghijklmnop.ingest.example.net:1935/live",
+        "srt_url": "srt://0123456789abcdefghijklmnop.ingest.example.net:9000?streamid=#!::r=mch_0123456789abcdefghijklmnop,m=publish,s={stream_key}"
+      }
+    },
+    {
+      "channel_id": "mch_zzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "domain": "media.example.org",
+      "key": null,
+      "hostname": "zzzzzzzzzzzzzzzzzzzzzzzzzz.ingest.media.example.org",
+      "urls": {
+        "whip_url": "https://ingest.media.example.org/v1/channels/mch_zzzzzzzzzzzzzzzzzzzzzzzzzz/whip",
+        "rtmp_server_url": "rtmp://zzzzzzzzzzzzzzzzzzzzzzzzzz.ingest.media.example.org:1935/live",
+        "srt_url": "srt://zzzzzzzzzzzzzzzzzzzzzzzzzz.ingest.media.example.org:9000?streamid=#!::r=mch_zzzzzzzzzzzzzzzzzzzzzzzzzz,m=publish,s={stream_key}"
+      }
+    },
+    {
+      "channel_id": "mch_0123456789abcdefghijklmnop",
+      "domain": "B3M.dev",
+      "key": null,
+      "hostname": null,
+      "urls": null
+    },
+    {
+      "channel_id": "mch_0123456789ABCDEFGHIJKLMNOP",
+      "domain": "example.net",
+      "key": null,
+      "hostname": null,
+      "urls": null
+    },
+    {
+      "channel_id": "msn_0123456789abcdefghijklmnop",
+      "domain": "example.net",
+      "key": null,
+      "hostname": null,
+      "urls": null
+    },
+    {
+      "channel_id": "mch_short",
+      "domain": "example.net",
+      "key": null,
+      "hostname": null,
+      "urls": null
+    },
+    {
+      "channel_id": "mch_0123456789abcdefghijklmnop",
+      "domain": "localhost",
+      "key": null,
+      "hostname": null,
+      "urls": null
+    }
+  ],
+  "description": "Edge host names: label = worker id when it is a lowercase DNS label not starting with x- and without -- at positions 3-4, else x- + lowercase unpadded base32 of the first 20 bytes of SHA-256(worker id); host = label.edge.domain. Invalid: the domain is not a lowercase host name of two or more labels. channel_ingest (S60): the ingest name of a channel id `mch_` + 26 [0-9a-z] is <the id without mch_>.ingest.<domain>, and its stable URLs are whip_url https://ingest.<domain>/v1/channels/<channel_id>/whip, rtmp_server_url rtmp://<name>:1935/live and srt_url srt://<name>:9000?streamid=#!::r=<channel_id>,m=publish,s=<key, or {stream_key} when key is null>; hostname and urls null: refused (not a channel id, or not a lowercase domain of two or more labels).",
+  "invalid": [
+    {
+      "worker_id": "worker-0",
+      "domain": "B3M.dev"
+    },
+    {
+      "worker_id": "worker-0",
+      "domain": "localhost"
+    },
+    {
+      "worker_id": "worker-0",
+      "domain": "example.net."
+    },
+    {
+      "worker_id": "worker-0",
+      "domain": "*.example.net"
+    }
+  ],
+  "schema": "media-edge-name/v1",
+  "valid": [
+    {
+      "worker_id": "worker-0",
+      "domain": "example.net",
+      "label": "worker-0",
+      "hostname": "worker-0.edge.example.net"
+    },
+    {
+      "worker_id": "w7",
+      "domain": "edge-test.example.org",
+      "label": "w7",
+      "hostname": "w7.edge.edge-test.example.org"
+    },
+    {
+      "worker_id": "Worker_A1",
+      "domain": "example.net",
+      "label": "x-qd4nio3vxbey626yh6ll3r73wzhljv6e",
+      "hostname": "x-qd4nio3vxbey626yh6ll3r73wzhljv6e.edge.example.net"
+    },
+    {
+      "worker_id": "x-reserved",
+      "domain": "example.net",
+      "label": "x-q4zxrdssipghsaobpytjtlput4pozmzs",
+      "hostname": "x-q4zxrdssipghsaobpytjtlput4pozmzs.edge.example.net"
+    },
+    {
+      "worker_id": "ab--cd",
+      "domain": "example.net",
+      "label": "x-qzyydvqsyqr7gaz4xwuv7pcslafcklll",
+      "hostname": "x-qzyydvqsyqr7gaz4xwuv7pcslafcklll.edge.example.net"
+    },
+    {
+      "worker_id": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
+      "domain": "example.net",
+      "label": "x-6sabott73y6zcse7x36cwxvsadyp2gcu",
+      "hostname": "x-6sabott73y6zcse7x36cwxvsadyp2gcu.edge.example.net"
+    },
+    {
+      "worker_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "domain": "example.net",
+      "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hostname": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.edge.example.net"
+    },
+    {
+      "worker_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "domain": "example.net",
+      "label": "x-77qfj7t24dfw3rs4hl43mhksbh2dtbi5",
+      "hostname": "x-77qfj7t24dfw3rs4hl43mhksbh2dtbi5.edge.example.net"
+    },
+    {
+      "worker_id": "wörker",
+      "domain": "example.net",
+      "label": "x-skenp4cgce47vui54zu6tebxv2fzyine",
+      "hostname": "x-skenp4cgce47vui54zu6tebxv2fzyine.edge.example.net"
+    }
+  ]
+}

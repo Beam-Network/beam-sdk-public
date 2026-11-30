@@ -25,6 +25,7 @@ from beam_network_sdk.provider_signing import (
     sign_destination_route,
     sign_list_multipart_upload,
     sign_source_read_range,
+    signed_url_lifetime_seconds,
     source_chunk_grant,
 )
 
@@ -67,6 +68,14 @@ class FakeFactory:
 
 
 class ProviderSigningTests(unittest.TestCase):
+    def test_signed_url_lifetime_adds_the_delivered_bytes_at_100_mb_per_second(self) -> None:
+        self.assertEqual(signed_url_lifetime_seconds(10**12), 13_600)
+        self.assertEqual(signed_url_lifetime_seconds(2 * 10**12), 23_600)
+        self.assertEqual(signed_url_lifetime_seconds(1024**3), 3_611)
+        self.assertEqual(signed_url_lifetime_seconds(1), 3_601)
+        self.assertEqual(signed_url_lifetime_seconds(0), 3_600)
+        self.assertEqual(signed_url_lifetime_seconds(10**15), 604_800)
+
     def test_s3_provider_source_destination_and_multipart_signing(self) -> None:
         factory = FakeFactory()
         source = S3ProviderSource(

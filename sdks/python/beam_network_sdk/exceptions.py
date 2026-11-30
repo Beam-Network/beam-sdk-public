@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -29,6 +30,92 @@ class BeamAPIError(BeamError):
         self.url = url
         self.body = body
         super().__init__(f"HTTP {status_code}: {detail}")
+
+
+class InsufficientCreditsError(BeamAPIError):
+    code = "insufficient_credits"
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        url: str | None = None,
+        body: Any | None = None,
+        credits_required: float | None = None,
+        credits_available: float | None = None,
+        reason: str | None = None,
+    ):
+        super().__init__(status_code, detail, url=url, body=body)
+        self.credits_required = credits_required
+        self.credits_available = credits_available
+        self.reason = reason
+
+
+class BillingAccountNotLinkedError(BeamAPIError):
+    code = "billing_account_not_linked"
+
+
+class ApiKeyInvalidError(BeamAPIError):
+    code = "api_key_invalid"
+
+
+class PermissionRequiredError(BeamAPIError):
+    code = "permission_required"
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        url: str | None = None,
+        body: Any | None = None,
+        permission: str | None = None,
+    ):
+        super().__init__(status_code, detail, url=url, body=body)
+        self.permission = permission
+
+
+def lifecycle_error(status_code: int, error: Any, *, url: str | None = None) -> BeamAPIError:
+    fields: dict[str, Any] = error if isinstance(error, dict) else {}
+    raw_code = fields.get("code")
+    code = raw_code if isinstance(raw_code, str) and raw_code else None
+    message = fields.get("message")
+    detail = message if isinstance(message, str) and message else code or "unknown error"
+    raw_extra = fields.get("detail")
+    extra: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
+    if code == InsufficientCreditsError.code:
+        reason = extra.get("reason")
+        return InsufficientCreditsError(
+            status_code,
+            detail,
+            url=url,
+            body=error,
+            credits_required=_credit_amount(extra.get("credits_required")),
+            credits_available=_credit_amount(extra.get("credits_available")),
+            reason=reason if isinstance(reason, str) and reason else None,
+        )
+    if code == BillingAccountNotLinkedError.code:
+        return BillingAccountNotLinkedError(status_code, detail, url=url, body=error)
+    if code == ApiKeyInvalidError.code:
+        return ApiKeyInvalidError(status_code, detail, url=url, body=error)
+    if code == PermissionRequiredError.code:
+        permission = extra.get("permission")
+        return PermissionRequiredError(
+            status_code,
+            detail,
+            url=url,
+            body=error,
+            permission=permission if isinstance(permission, str) and permission else None,
+        )
+    return BeamAPIError(status_code, detail, url=url, body=error)
+
+
+def _credit_amount(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    amount = float(value)
+    return amount if math.isfinite(amount) else None
 
 
 class BeamTimeoutError(BeamError):
@@ -126,6 +213,34 @@ class BeamProviderTransferError(BeamTransferError):
             f"(transfer_cancelled={str(self.transfer_cancelled).lower()}, "
             f"multipart_cleanup_complete={str(self.multipart_cleanup_complete).lower()})",
         )
+
+
+class BoxAPIError(BeamError):
+    """A Box API call failed.
+
+    ``status_code`` is the HTTP status and ``code`` is Box's error code when it sent one. A
+    401 means the access token expired or is invalid; the SDK never refreshes it.
+    """
+
+    def __init__(self, message: str, status_code: int, code: str | None = None):
+        self.status_code = status_code
+        self.code = code
+        super().__init__(message)
+
+
+class DestinationSessionError(BeamError):
+    """A destination-session failure.
+
+    ``code`` is what the destination-session control channel reports to BeamCore.
+    """
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
+class BoxDestinationError(DestinationSessionError):
+    """A Box destination refused a plan or an operation; ``code`` names the reason."""
 
 
 class BeamCancelledError(BeamError):

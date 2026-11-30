@@ -45,6 +45,22 @@ export interface AgentChannelScope {
   roomId: string;
   channelId: string;
 }
+/** Direct access to a room media channel (Web Agent `media.access`). */
+export interface AgentMediaAccess {
+  /** Member token (`member:<member_id>`), minted with this Web Agent's room credentials. */
+  token: string;
+  role: string;
+  sessionId: string;
+  projectId: string | null;
+  /** Media directory base URL for `Call`, `Stage` and `Player`. */
+  directoryUrl: string;
+  expiresAtMs: number;
+  deliveryProfile: string;
+  protection: { mode: string; keyProvider: string | null };
+  /** `beam-media-keys/v1` document on an E2EE (MLS) channel, else null. */
+  keys: unknown;
+}
+
 export interface AgentBroadcast {
   id: string;
   updatedAt: string;
@@ -88,6 +104,27 @@ export type AgentMediaEvents = {
   error: BeamError;
   closed: undefined;
 };
+/** Result of a completed byte-stream publication. */
+export interface AgentStreamResult {
+  /** Publication ID, when the Web Agent reports one. */
+  id?: string;
+  /** Bytes the Web Agent read from this upload and published. */
+  bytes: number;
+}
+export type AgentStreamSubscriptionEvents = {
+  ready: undefined;
+  /** The subscription is bound to one incoming stream; bytes follow. */
+  started: undefined;
+  /** The publisher's authenticated end-of-stream arrived after every byte. */
+  end: undefined;
+  error: BeamError;
+  closed: undefined;
+};
+export type AgentStreamUploadEvents = {
+  completed: AgentStreamResult;
+  error: BeamError;
+  closed: undefined;
+};
 export interface AgentPublishMediaOptions extends AgentRequestOptions {
   /** Defaults to false: caller-provided capture tracks remain caller-owned. */
   stopTracksOnClose?: boolean;
@@ -107,4 +144,40 @@ export interface AgentMediaSession extends Emitter<AgentMediaEvents> {
   /** Resolves when WebRTC connects, not merely when signaling returns an answer. */
   readonly ready: Promise<void>;
   close(): Promise<void>;
+}
+
+/**
+ * Receives one incoming byte stream on a stream channel. Read it from `readable`;
+ * read bytes return flow-control credit to the Web Agent in 256 KiB batches. A
+ * reader more than about 768 KiB behind (the 1 MiB window less one unreturned
+ * batch) is closed with `resource_exhausted` (slow consumer).
+ */
+export interface AgentStreamSubscription extends Emitter<AgentStreamSubscriptionEvents> {
+  readonly scope: Readonly<AgentChannelScope>;
+  readonly kind: "stream";
+  readonly state: "preparing" | "ready" | "streaming" | "ended" | "closed";
+  readonly ready: Promise<void>;
+  /** Bytes of the bound stream, in order. Closes only after the authenticated end-of-stream; errors otherwise. */
+  readonly readable: ReadableStream<Uint8Array>;
+  /** Bytes received from the Web Agent so far. */
+  readonly received: number;
+  close(): Promise<void>;
+}
+/** Publishes one byte stream on a stream channel, within the Web Agent's credit window. */
+export interface AgentStreamUpload extends Emitter<AgentStreamUploadEvents> {
+  readonly scope: Readonly<AgentChannelScope>;
+  readonly state: "open" | "finishing" | "completed" | "closed";
+  /** Bytes handed to the WebSocket so far. */
+  readonly sent: number;
+  /** A sink for `pipeTo`: closing it finishes the stream, aborting it cancels the stream. */
+  readonly writable: WritableStream<Uint8Array>;
+  /**
+   * Resolves once every byte is sent within credit. Writes are ordered; it does not mean receivers have them.
+   * Aborting `signal` cancels the whole upload, since part of the data may already be sent.
+   */
+  write(data: string | Uint8Array, options?: Pick<AgentRequestOptions, "signal">): Promise<void>;
+  /** Sends end-of-stream after pending writes and resolves with the publication result. */
+  finish(options?: Pick<AgentRequestOptions, "signal">): Promise<AgentStreamResult>;
+  /** Cancels the upload and the remote publication where still active. */
+  cancel(): Promise<void>;
 }

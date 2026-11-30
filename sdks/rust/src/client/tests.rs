@@ -1,6 +1,8 @@
 use super::*;
 use crate::nats_control::lifecycle_request_id;
-use crate::nats_control::testing::{fake_control, FakeBroker, RecordedRequest, Responder};
+use crate::nats_control::testing::{
+    fake_control, FakeBroker, RecordedRequest, Responder, TEST_CLIENT_ID,
+};
 use crate::test_http::{RecordedHttp, TestResponse, TestServer};
 use crate::{CompactTransferPlanDescriptor, TransferCreateRequest};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -273,13 +275,14 @@ async fn lifecycle_operations_flow_through_nats_control_messages() {
             callbacks: None,
             progressive_mode: false,
             signed_url_flow: None,
+            billing_parent: Some("workflow.run:run_1".to_string()),
         })
         .await
         .unwrap();
     assert!(created.success);
     assert_eq!(
         created.transfer_id,
-        transfer_id_for_idempotency_key(Some("caller-key"))
+        transfer_id_for_idempotency_key(TEST_CLIENT_ID, Some("caller-key"))
     );
     let distributed = client
         .distribute_transfer(&created.transfer_id)
@@ -318,6 +321,7 @@ async fn lifecycle_operations_flow_through_nats_control_messages() {
     let create = &broker.requests()[0];
     assert!(create.payload().get("chunk_size").is_none());
     assert_eq!(create.payload()["signed_url_flow"], "signed_url");
+    assert_eq!(create.payload()["billing_parent"], "workflow.run:run_1");
     // The caller key only derives the transfer id; the lifecycle key is transfer-scoped.
     assert_eq!(
         create.envelope["request_id"],
@@ -368,6 +372,75 @@ async fn idempotent_prepare_reuses_transfer_id_and_route_generation() {
             &prepare_key
         ))
     );
+}
+
+#[tokio::test]
+async fn billing_parent_is_sent_on_prepare_and_validated_before_any_request() {
+    let broker = FakeBroker::new(fake_beamcore());
+    let client = client_with(broker.clone());
+    let parent = "workflow.run:org_1/run-42@a+b=c";
+    let input = |billing_parent: Option<String>| TransferPrepareInput {
+        sources: vec![prepared_source(4096)],
+        destinations: vec![http_destination()],
+        billing_parent,
+        ..Default::default()
+    };
+    client
+        .prepare_transfer_with_options(input(Some(parent.to_string())))
+        .await
+        .unwrap();
+    client.prepare_transfer_with_options(input(None)).await.unwrap();
+    client
+        .prepare_transfer_with_options(input(Some("a".repeat(256))))
+        .await
+        .unwrap();
+    let prepares = broker.of_type("transfer.prepare");
+    assert_eq!(prepares.len(), 3);
+    assert_eq!(prepares[0].payload()["billing_parent"], parent);
+    assert!(prepares[1].payload().get("billing_parent").is_none());
+
+    for invalid in [
+        String::new(),
+        "a".repeat(257),
+        "workflow run".to_string(),
+        "run#1".to_string(),
+        "r\u{e9}sum\u{e9}".to_string(),
+    ] {
+        let error = client
+            .prepare_transfer_with_options(input(Some(invalid.clone())))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, BeamApiError::InvalidArgument(message) if message.starts_with("billing_parent must be 1 to 256")),
+            "{invalid:?}: {error:?}"
+        );
+        let error = client
+            .create_raw_transfer(TransferCreateRequest {
+                sources: vec![HashMap::from([("type".to_string(), json!("http"))])],
+                destinations: vec![HashMap::from([("type".to_string(), json!("http"))])],
+                total_size: 1024,
+                billing_parent: Some(invalid.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, BeamApiError::InvalidArgument(_)),
+            "{invalid:?}: {error:?}"
+        );
+        let error = client
+            .create_provider_transfer(crate::ProviderTransferCreateInput {
+                billing_parent: Some(invalid.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, BeamApiError::InvalidArgument(_)),
+            "{invalid:?}: {error:?}"
+        );
+    }
+    assert_eq!(broker.requests().len(), 3);
 }
 
 #[tokio::test]
@@ -633,6 +706,42 @@ async fn integrity_grant_failures_remain_visible_without_a_signer() {
         status.integrity_audit_submission_error.as_deref(),
         Some("integrity audit signer unavailable")
     );
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn wait_for_transfer_keeps_waiting_through_a_retryable_status_failure() {
+    let inner = fake_beamcore();
+    let failures = Arc::new(std::sync::atomic::AtomicUsize::new(6));
+    let remaining = failures.clone();
+    let responder: Responder = Arc::new(move |message_type, payload| {
+        if message_type == "transfer.status"
+            && remaining
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |count| count.checked_sub(1),
+                )
+                .is_ok()
+        {
+            return Err((503, json!({"code": "runtime_unavailable", "message": "restarting"})));
+        }
+        inner(message_type, payload)
+    });
+    let client = client_with(FakeBroker::new(responder));
+    let status = client
+        .wait_for_transfer_with_options(
+            "transfer-1",
+            WaitForTransferOptions {
+                timeout: Some(Duration::from_secs(30)),
+                poll_interval: Some(Duration::from_millis(1)),
+                max_poll_interval: Some(Duration::from_millis(1)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.status, "completed");
+    assert_eq!(failures.load(std::sync::atomic::Ordering::SeqCst), 0);
     client.close().await.unwrap();
 }
 
@@ -1258,4 +1367,34 @@ async fn s3_integrity_grants_bind_reads_to_the_planned_etags() {
         .unwrap()
         .starts_with("https://account.r2.example/out/out/file.bin?"));
     assert_eq!(grant["attempt_id"], "a1");
+}
+
+#[tokio::test]
+async fn on_warning_receives_lifecycle_reply_warnings() {
+    let broker = FakeBroker::new(Arc::new(|_, _| Ok(json!({}))));
+    *broker.reply_warnings.lock().unwrap() = Some(json!([
+        {"code": "credits_low", "message": "Credit balance is low."}
+    ]));
+    let client = client_with(broker.clone());
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    client.on_warning(move |warning| {
+        let _ = sender.send(warning);
+    });
+    client
+        .control()
+        .request_value("transfer.status", json!({}), None, None)
+        .await
+        .unwrap();
+    let warning = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        warning,
+        crate::BeamWarning {
+            code: "credits_low".into(),
+            message: "Credit balance is low.".into(),
+            detail: None,
+        }
+    );
 }

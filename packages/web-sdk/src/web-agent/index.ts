@@ -12,7 +12,13 @@ export type {
   AgentBroadcast,
   AgentSubscription,
   AgentSubscriptionEvents,
+  AgentMediaAccess,
   AgentMediaSession,
   AgentMediaEvents,
   AgentPublishMediaOptions,
+  AgentStreamResult,
+  AgentStreamSubscription,
+  AgentStreamSubscriptionEvents,
+  AgentStreamUpload,
+  AgentStreamUploadEvents,
 } from "./types.js";

@@ -16,7 +16,8 @@
  * and long transfers fail partway with no obvious cause.
  *
  * `@beam-network/sdk` is an optional peer dependency, imported lazily, so an
- * application that only uses rooms never installs `nats` or the AWS SDK.
+ * application that only uses the media SDK or the token broker never installs
+ * `nats` or the AWS SDK.
  */
 
 import { BrokerError } from "../types.js";

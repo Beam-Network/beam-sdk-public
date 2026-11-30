@@ -70,9 +70,7 @@ describe("configuration", () => {
         return Promise.reject(new Error("should not be called"));
       }) as unknown as typeof fetch,
     });
-    expect(beam.rooms).toBeDefined();
     expect(beam.transfers).toBeDefined();
-    expect(beam.broadcast).toBeDefined();
     expect(called).toBe(false);
   });
 });

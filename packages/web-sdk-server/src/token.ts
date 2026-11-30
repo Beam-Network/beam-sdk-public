@@ -24,16 +24,7 @@ export const DEFAULT_TTL_SECONDS = 120;
 export const MIN_TTL_SECONDS = 15;
 
 /** Scopes a browser token may carry. Anything outside this list is rejected. */
-export const BEAM_SCOPES = [
-  "rooms:create",
-  "rooms:join",
-  "room:read",
-  "broadcast:publish",
-  "broadcast:watch",
-  "transfers:create",
-  "transfers:read",
-  "transfers:cancel",
-] as const;
+export const BEAM_SCOPES = ["transfers:create", "transfers:read", "transfers:cancel"] as const;
 
 export type BeamScope = (typeof BEAM_SCOPES)[number];
 

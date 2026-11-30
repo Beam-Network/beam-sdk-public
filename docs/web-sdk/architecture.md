@@ -13,9 +13,11 @@ Beam's control plane is not reachable from a browser, and not by accident.
   and then **serve a reverse-RPC subject** so BeamCore can call back to re-sign
   routes that expire mid-transfer. A browser can do neither.
 
-Meanwhile the media plane is genuinely browser-native: a room's relay URL carries
-its own capability token, and the relay speaks WHIP, WHEP, an SFU signalling API,
-and SSE — all over ordinary HTTPS, with CORS already reflecting any origin.
+Meanwhile the media plane is genuinely browser-native, and it does not use this
+broker at all: the customer backend signs Ed25519 media tokens
+(`beam-media-token/v1`), and the browser joins the media directory and speaks
+WHIP, WHEP and LL-HLS straight to Worker nodes, which verify the token offline.
+See [media.md](media.md).
 
 So the two planes get treated differently, because they _are_ different.
 
@@ -29,17 +31,16 @@ So the two planes get treated differently, because they _are_ different.
     │  ◄──── bwt1.<claims>.<sig>
     │  control calls (token) ►  proxies with the real credential
     │
-    └── DATA PLANE: browser ↔ relay DIRECTLY ─────────────────────► WHIP / WHEP / SFU / SSE
-        (relay URLs already carry their own capability tokens)
+    └── MEDIA PLANE: browser ↔ Worker nodes DIRECTLY ──────────────► directory, WHIP / WHEP, LL-HLS
+        (media tokens signed by your backend, verified offline by the nodes)
 ```
 
-**Control plane** — create a room, create a transfer, read status. Privileged,
+**Control plane** — create a transfer, read its status. Privileged,
 always brokered, never reachable with anything a browser holds.
 
-**Data plane** — media bytes and room events. Browser-direct, because the
-credential is already inside the URL the control plane returned:
-`/t/{tunnel}/webrtc/{public_token}/…`. Sending the session's Beam token here as
-well would leak it to the relay for no benefit, so the SDK deliberately does not.
+**Media plane** — calls, stages and broadcasts. Browser-direct, authorised by a
+media token the customer backend signs per user and session. The broker token is
+never sent there.
 
 This is the same split LiveKit, Ably, and Stripe ship, and it needs **no changes
 to Beam's backend** to work.
@@ -58,10 +59,10 @@ SDK today.
 They have different deployment requirements, and conflating them causes failures
 that are hard to diagnose.
 
-| Profile      | What it does                          | Where it can run                                                     |
-| ------------ | ------------------------------------- | -------------------------------------------------------------------- |
-| **Edge**     | Mints tokens; creates and reads rooms | Anywhere, including serverless — Vercel, Lambda, Next route handlers |
-| **Transfer** | Owns the `BeamClient`                 | **A long-lived process only**                                        |
+| Profile      | What it does          | Where it can run                                                     |
+| ------------ | --------------------- | -------------------------------------------------------------------- |
+| **Edge**     | Mints tokens          | Anywhere, including serverless — Vercel, Lambda, Next route handlers |
+| **Transfer** | Owns the `BeamClient` | **A long-lived process only**                                        |
 
 The transfer broker holds a NATS connection _and_ answers a route-recovery
 callback for the duration of each transfer. On a function runtime the process is
@@ -137,8 +138,9 @@ timeout-then-retry into two rooms and two credit reservations.
 ```
 packages/web-sdk/           @beam-network/web-sdk         browser, zero runtime deps
   src/core/                 auth, transport, events, errors, retry, logger
-  src/rooms/                SFU signalling, session lifecycle
-  src/broadcast/            WHIP / WHEP
+  src/media/                calls and stages: directory, WHIP/WHEP, events, SFrame E2EE (media.md)
+  src/media/contracts/      vendored media contracts (never edited here)
+  src/player/               broadcast player: hls.js Beam loader, integrity, failover
   src/transfers/            create, watch, cancel
   src/global.ts             script-tag build (window.Beam)
 
@@ -150,7 +152,7 @@ packages/web-sdk-server/    @beam-network/web-sdk-server  Node
 ```
 
 `@beam-network/sdk` is an **optional peer dependency** of the server package,
-imported lazily through a variable specifier. An application that only uses rooms
+imported lazily through a variable specifier. An application that only uses media
 never installs `nats` or the AWS SDK, and never pays for typechecking against
 them either.
 
@@ -159,7 +161,7 @@ them either.
 The browser package ships ESM and CJS per subpath entry, with declarations for
 both, plus one IIFE bundle:
 
-- `dist/index.js` / `.cjs` — and the same for `./rooms`, `./broadcast`, `./transfers`
+- `dist/index.js` / `.cjs` — and the same for `./media`, `./player`, `./transfers`, `./web-agent`; `dist/media/sframe-worker.js`
 - `dist/beam.min.js` — the script-tag build, global `Beam`
 
 The global name and the CDN path are a **public contract**: the Beam console
@@ -172,5 +174,5 @@ The optional `WebAgent` client adds a separate connection model alongside the
 existing broker-based `Beam` client. It authenticates a WebSocket with an instance
 API credential, commands the instance’s shared membership, and uses browser
 WebRTC for media to/from that agent. The agent owns Beam identity, MLS, and remote
-workload participation. This does not change existing broker routes or room APIs.
+workload participation. This does not change the broker routes.
 See [the Web Agent guide](web-agent.md) for its implemented surface and limits.

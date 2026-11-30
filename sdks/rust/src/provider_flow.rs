@@ -26,10 +26,11 @@ use crate::provider_signing::{
 };
 use crate::provider_signing::{sign_source_chunk, SourceChunkGrant};
 use crate::route_stream::{
-    materialize_plan_chunk, signed_route_delivery_index, validate_id,
+    materialize_plan_chunk, signed_route_delivery_index, validate_billing_parent, validate_id,
     validate_multipart_group_manifest, validate_multipart_part_number, CompactPlanChunkIter,
     RouteStreamHandle, RouteStreamSender, ROUTE_STREAM_BATCH_ROUTES,
 };
+use crate::s3::S3Settings;
 use crate::{
     ChunkDestinationSigningTarget, ChunkSigningPlanItem, CompactTransferPlanSource,
     MultipartGroupManifest, PreparedDestination, PreparedHttpSource, ProviderDestinationConfig,
@@ -37,8 +38,9 @@ use crate::{
     TransferPrepareInput, TransferPrepareResponse,
 };
 use futures_util::{
-    future::{try_join_all, BoxFuture},
+    future::{join_all, try_join3, try_join_all, BoxFuture},
     stream::{self, FuturesUnordered, StreamExt},
+    FutureExt,
 };
 use serde_json::{json, Value};
 use std::{
@@ -86,7 +88,8 @@ pub struct ProviderTransferCreateInput {
     pub sources: Vec<ProviderSourceConfig>,
     pub destinations: Vec<ProviderDestinationConfig>,
     pub name: Option<String>,
-    /// Lifetime of signed URLs. Defaults to one hour.
+    /// Lifetime of signed URLs. Defaults to [`provider_signing::signed_url_lifetime`] of the
+    /// source bytes times the destinations.
     pub expires_in: Option<Duration>,
     /// Defaults to `true`. `false` prepares and streams signed routes without distributing.
     pub distribute: Option<bool>,
@@ -95,10 +98,15 @@ pub struct ProviderTransferCreateInput {
     pub on_multipart_group_ready: Option<MultipartGroupReadyCallback>,
     pub throw_if_cancelled: Option<ThrowIfCancelledCallback>,
     pub signed_url_flow: Option<SignedUrlFlow>,
-    /// Stable caller identity used to derive the transfer and lifecycle request ids.
+    /// Stable caller identity used, together with the API key's client identity, to derive
+    /// the transfer and lifecycle request ids.
     pub idempotency_key: Option<String>,
     /// Internal recovery generation; callers normally leave this unset.
     pub route_generation_id: Option<String>,
+    /// The billing operation the transfer belongs to, such as the workflow run that starts it.
+    /// Beam records the transfer's charge under it. 1 to 256 letters, digits and
+    /// `. _ : @ / + = -`.
+    pub billing_parent: Option<String>,
 }
 
 /// Input for [`BeamClient::resume_provider_transfer`].
@@ -119,6 +127,8 @@ pub struct ProviderTransferResumeInput {
     pub on_multipart_group_ready: Option<MultipartGroupReadyCallback>,
     pub throw_if_cancelled: Option<ThrowIfCancelledCallback>,
     pub signed_url_flow: Option<SignedUrlFlow>,
+    /// See [`ProviderTransferCreateInput::billing_parent`].
+    pub billing_parent: Option<String>,
 }
 
 impl fmt::Debug for ProviderTransferCreateInput {
@@ -131,6 +141,7 @@ impl fmt::Debug for ProviderTransferCreateInput {
             .field("expires_in", &self.expires_in)
             .field("distribute", &self.distribute)
             .field("idempotency_key", &self.idempotency_key)
+            .field("billing_parent", &self.billing_parent)
             .finish_non_exhaustive()
     }
 }
@@ -163,6 +174,7 @@ impl From<ProviderTransferResumeInput> for ProviderTransferCreateInput {
             signed_url_flow: input.signed_url_flow,
             idempotency_key: None,
             route_generation_id: None,
+            billing_parent: input.billing_parent,
         }
     }
 }
@@ -266,6 +278,22 @@ impl BeamClient {
             .await
     }
 
+    pub(crate) async fn bucket_location(&self, settings: Option<S3Settings>) -> Option<String> {
+        let settings = settings?;
+        let endpoint = settings.bucket_location_endpoint()?;
+        let cell = self
+            .bucket_locations
+            .lock()
+            .ok()?
+            .entry(format!("{endpoint} {}", settings.bucket))
+            .or_default()
+            .clone();
+        let http = self.http.clone();
+        cell.get_or_init(|| async move { settings.bucket_location(&http).await })
+            .await
+            .clone()
+    }
+
     async fn execute_provider_transfer(
         &self,
         input: ProviderTransferCreateInput,
@@ -277,13 +305,11 @@ impl BeamClient {
             _ => Ok(()),
         };
         assert_owned()?;
-        let expires_in = input
-            .expires_in
-            .filter(|value| !value.is_zero())
-            .unwrap_or(DEFAULT_EXPIRES_IN);
+        validate_billing_parent(input.billing_parent.as_deref())?;
+        let requested_expires_in = input.expires_in.filter(|value| !value.is_zero());
         let preparation_started = Instant::now();
         let discovery_metrics = Arc::new(StdMutex::new(crate::performance::Collector::new()));
-        let prepared_destinations = input
+        let described_destinations = input
             .destinations
             .iter()
             .enumerate()
@@ -295,25 +321,63 @@ impl BeamClient {
         call_throw_if_cancelled(&input.throw_if_cancelled, None).await?;
         let signing = ProviderSigningOptions {
             index: 0,
-            expires_in,
+            expires_in: requested_expires_in.unwrap_or(DEFAULT_EXPIRES_IN),
             http_client: Some(self.http.clone()),
             cancellation: ownership.clone(),
         };
-        let prepared_sources =
-            try_join_all(input.sources.iter().enumerate().map(|(index, source)| {
-                let mut options = signing.clone();
-                options.index = index;
-                let metrics = discovery_metrics.clone();
-                async move {
-                    crate::performance::CURRENT
-                        .scope(
-                            metrics,
-                            provider_signing::prepare_provider_source(source, &options),
-                        )
-                        .await
-                }
-            }))
-            .await?;
+        let discovery = try_join_all(input.sources.iter().enumerate().map(|(index, source)| {
+            let mut options = signing.clone();
+            options.index = index;
+            let metrics = discovery_metrics.clone();
+            async move {
+                crate::performance::CURRENT
+                    .scope(
+                        metrics,
+                        provider_signing::prepare_provider_source(source, &options),
+                    )
+                    .await
+            }
+        }));
+        let source_locations = join_all(
+            input
+                .sources
+                .iter()
+                .map(|source| self.bucket_location(S3Settings::from_source(source))),
+        );
+        let destination_locations =
+            join_all(input.destinations.iter().map(|destination| {
+                self.bucket_location(S3Settings::from_destination(destination))
+            }));
+        let (discovered_sources, source_locations, destination_locations) = try_join3(
+            discovery,
+            source_locations.map(Ok::<_, BeamApiError>),
+            destination_locations.map(Ok::<_, BeamApiError>),
+        )
+        .await?;
+        let prepared_sources = discovered_sources
+            .into_iter()
+            .zip(source_locations)
+            .map(|(mut source, location)| {
+                with_bucket_location(&mut source.metadata, location);
+                source
+            })
+            .collect::<Vec<_>>();
+        let prepared_destinations = described_destinations
+            .into_iter()
+            .zip(destination_locations)
+            .map(|(mut destination, location)| {
+                with_bucket_location(&mut destination.metadata, location);
+                destination
+            })
+            .collect::<Vec<_>>();
+        let expires_in = requested_expires_in.unwrap_or_else(|| {
+            let source_bytes = prepared_sources
+                .iter()
+                .fold(0u64, |total, source| total.saturating_add(source.size));
+            provider_signing::signed_url_lifetime(
+                source_bytes.saturating_mul(prepared_destinations.len() as u64),
+            )
+        });
         call_throw_if_cancelled(&input.throw_if_cancelled, None).await?;
         let (huggingface_states, provider_part_size) = self
             .plan_huggingface_uploads(
@@ -346,6 +410,7 @@ impl BeamClient {
             } else {
                 input.route_generation_id.clone()
             },
+            billing_parent: input.billing_parent.clone(),
         };
         let request_key = resume.as_ref().map(|resume| {
             format!(
@@ -1917,6 +1982,12 @@ async fn join_manifest_task(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn with_bucket_location(metadata: &mut HashMap<String, Value>, location: Option<String>) {
+    if let Some(location) = location {
+        metadata.insert("bucket_location".to_string(), json!(location));
+    }
+}
+
 fn build_multipart_manifest(
     destination: &ProviderDestinationConfig,
     group_id: &str,

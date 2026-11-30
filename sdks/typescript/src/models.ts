@@ -1,3 +1,5 @@
+import { assertBoxFileName } from "./box-names.js";
+
 export type SignedUrlFlow = "signed_url";
 
 export interface SdkPerformanceSummary {
@@ -10,9 +12,16 @@ export interface SdkPerformanceSummary {
   counters: { source_signatures: number; source_reuses: number; route_batches: number; source_renewals?: number };
 }
 
+export interface BeamWarning {
+  code: string;
+  message: string;
+  detail?: Record<string, unknown>;
+}
+
 export interface BeamClientOptions {
   /** Best effort, at most one bounded summary per route stream. Never awaited. */
   onDiagnostics?: (summary: SdkPerformanceSummary) => void | Promise<void>;
+  onWarning?: (warning: BeamWarning) => void | Promise<void>;
   apiKey?: string;
   natsUrl?: string;
   natsWsUrl?: string;
@@ -69,6 +78,7 @@ export interface TransferCreateRequest {
   callbacks?: CallbackConfig[];
   progressive_mode?: boolean;
   signed_url_flow: SignedUrlFlow;
+  billing_parent?: string;
 }
 
 export interface RawTransferCreateInput {
@@ -84,6 +94,8 @@ export interface RawTransferCreateInput {
   idempotencyKey?: string;
   /** Internal recovery generation; callers normally leave this unset. */
   routeGenerationId?: string;
+  /** The billing operation the transfer belongs to; see {@link ProviderTransferCreateInput.billingParent}. */
+  billingParent?: string;
 }
 
 export interface TransferCreateResponse {
@@ -317,6 +329,71 @@ export interface HuggingFaceProviderConfig {
   allow_source_rehash?: boolean;
 }
 
+/**
+ * One Box file, read at the version that is current when the transfer is prepared. Use
+ * `boxFolderSources` to expand a folder into one config per file. A Box destination is a
+ * `BoxDestinationConfig`.
+ */
+export interface BoxProviderConfig {
+  /** Physical storage location; independent of the signing region. */
+  storage_location?: string;
+  provider: "box";
+  id?: string;
+  /** Box file ID. */
+  file_id: string;
+  /**
+   * Box access token. It resolves every download URL, re-signs included, and never reaches
+   * BeamCore or a worker. The SDK never refreshes it.
+   */
+  token: string;
+  /**
+   * Object name at the destination, relative to the destination key. Defaults to the Box file
+   * name; `boxFolderSources` sets it to the file's path inside the folder.
+   */
+  path?: string;
+  /** Box API base URL. Defaults to `https://api.box.com/2.0`. */
+  api_base_url?: string;
+}
+
+/**
+ * A Box folder written through Box upload sessions. The SDK places the file, opens the
+ * session and mints file-scoped upload tokens for the workers plus a control token for
+ * BeamCore; the user's own token never leaves this process. A Box destination is its
+ * transfer's only destination.
+ */
+export interface BoxDestinationConfig {
+  /** Physical storage location; independent of the signing region. */
+  storage_location?: string;
+  provider: "box";
+  id?: string;
+  /** Box folder the files are written to. The root folder is `"0"`. */
+  folder_id: string;
+  /**
+   * Name of the file in the folder. Defaults to the source's file name (its last path
+   * segment); set it only for a single source. An existing file of that name receives a new
+   * version.
+   */
+  file_name?: string;
+  /**
+   * Returns the user's current Box access token. The SDK calls it for every Box call that
+   * needs the user's authority, so refreshing the token is the caller's job.
+   */
+  token_provider: () => string | Promise<string>;
+  /** Revokes a token the SDK minted. Set this, or `client_id` and `client_secret`. */
+  revoke_token?: (token: string) => void | Promise<void>;
+  /** The Box app's client ID, used with `client_secret` for `/oauth2/revoke`. */
+  client_id?: string;
+  client_secret?: string;
+  /** Upload tokens minted per upload session for the workers, 1 to 16. Defaults to 1. */
+  worker_credentials?: number;
+  /** Defaults to `https://api.box.com/2.0`. */
+  api_base_url?: string;
+  /** Defaults to `https://upload.box.com/api/2.0`. */
+  upload_base_url?: string;
+  /** Defaults to `https://api.box.com/oauth2`. */
+  oauth_base_url?: string;
+}
+
 export type ProviderConfig =
   | S3ProviderConfig
   | R2ProviderConfig
@@ -324,9 +401,9 @@ export type ProviderConfig =
   | HippiusProviderConfig
   | HuggingFaceProviderConfig;
 
-export type ProviderSourceConfig = ProviderConfig;
+export type ProviderSourceConfig = ProviderConfig | BoxProviderConfig;
 
-export type ProviderDestinationConfig = ProviderConfig;
+export type ProviderDestinationConfig = ProviderConfig | BoxDestinationConfig;
 
 export type S3ProviderConfigInput = Omit<S3ProviderConfig, "provider">;
 export type R2ProviderConfigInput = Omit<R2ProviderConfig, "provider">;
@@ -336,6 +413,8 @@ export type S3CompatibleProviderConfigInput = Omit<
 >;
 export type HippiusProviderConfigInput = Omit<HippiusProviderConfig, "provider">;
 export type HuggingFaceProviderConfigInput = Omit<HuggingFaceProviderConfig, "provider">;
+export type BoxProviderConfigInput = Omit<BoxProviderConfig, "provider">;
+export type BoxDestinationConfigInput = Omit<BoxDestinationConfig, "provider">;
 
 export const S3ProviderConfig = Object.freeze({
   create(input: S3ProviderConfigInput): S3ProviderConfig {
@@ -408,12 +487,48 @@ export const HuggingFaceProviderConfig = Object.freeze({
   }
 });
 
+export const BoxProviderConfig = Object.freeze({
+  create(input: BoxProviderConfigInput): BoxProviderConfig {
+    requireFields("box", input, ["file_id", "token"]);
+    if (!/^\d+$/.test(input.file_id)) {
+      throw new Error("box config file_id must be a numeric Box file ID.");
+    }
+    return { provider: "box", ...input };
+  }
+});
+
+export const BoxDestinationConfig = Object.freeze({
+  create(input: BoxDestinationConfigInput): BoxDestinationConfig {
+    requireFields("box", input as unknown as Record<string, unknown>, ["folder_id"]);
+    if (!/^\d+$/.test(input.folder_id)) {
+      throw new Error("box destination folder_id must be a numeric Box folder ID.");
+    }
+    if (input.file_name !== undefined) assertBoxFileName(input.file_name);
+    if (typeof input.token_provider !== "function") {
+      throw new Error("box destination requires token_provider.");
+    }
+    const appCredentials = hasText(input.client_id) && hasText(input.client_secret);
+    if ((typeof input.revoke_token === "function") === appCredentials) {
+      throw new Error("box destination requires either revoke_token or client_id and client_secret.");
+    }
+    const workers = input.worker_credentials ?? 1;
+    if (!Number.isInteger(workers) || workers < 1 || workers > 16) {
+      throw new Error("box destination worker_credentials must be an integer from 1 to 16.");
+    }
+    return { provider: "box", ...input };
+  }
+});
+
 export interface ProviderTransferCreateInput {
   /** Ownership fence. Aborting stops signing/replay without cancelling a replacement owner. */
   signal?: AbortSignal;
   sources: ProviderSourceConfig[];
   destinations: ProviderDestinationConfig[];
   name?: string;
+  /**
+   * Lifetime of the transfer's signed URLs, in seconds. Defaults to
+   * `signedUrlLifetimeSeconds(source bytes × destinations)`.
+   */
   expiresIn?: number;
   /**
    * Defaults to true. Set to false to only prepare and stream signed routes without distribution.
@@ -429,10 +544,15 @@ export interface ProviderTransferCreateInput {
   onMultipartGroupReady?: (group: ProviderMultipartGroupIdentity) => void | Promise<void>;
   throwIfCancelled?: (transferId?: string) => void | Promise<void>;
   signedUrlFlow?: SignedUrlFlow;
-  /** Stable caller identity used to derive the transfer and lifecycle request ids. */
+  /** Stable caller identity used, together with the API key's client identity, to derive the transfer and lifecycle request ids. */
   idempotencyKey?: string;
   /** Internal recovery generation; callers normally omit this. */
   routeGenerationId?: string;
+  /**
+   * The billing operation the transfer belongs to, such as the workflow run that starts it.
+   * Beam records the transfer's charge under it. 1 to 256 letters, digits and `. _ : @ / + = -`.
+   */
+  billingParent?: string;
 }
 
 export interface ProviderMultipartGroupIdentity {
@@ -548,6 +668,43 @@ export interface MultipartGroupManifest {
   };
   urls_expires_at: string;
 }
+
+/** One revocable, file-scoped Box upload token a worker may hold. */
+export interface BoxWorkerCredential {
+  credential_id: string;
+  headers: Record<string, string>;
+  expires_at: string;
+}
+
+/**
+ * The route-stream manifest group of one source written to a Box destination. Session fields
+ * are all null for a form upload (a source below 20 MiB), whose `upload_part_url` is the file
+ * content URL. `control_headers` and `worker_credentials` are secrets: BeamCore keeps them in
+ * memory and never hands the control token to a worker.
+ */
+export interface BoxSessionGroupManifest {
+  kind: "box_session";
+  multipart_group_id: string;
+  source_id: string;
+  destination_id: string;
+  file_id: string;
+  placeholder_created: boolean;
+  session_id: string | null;
+  upload_part_url: string;
+  list_parts_url: string | null;
+  commit_url: string | null;
+  abort_url: string | null;
+  status_url: string | null;
+  part_size: number;
+  expected_object_size: number;
+  trusted_sha1: string | null;
+  control_headers: Record<string, string>;
+  worker_credentials: BoxWorkerCredential[];
+  box_user_id: string;
+}
+
+/** A `transfer.route_stream.manifest` group: an S3 multipart upload or a Box session. */
+export type RouteStreamManifestGroup = MultipartGroupManifest | BoxSessionGroupManifest;
 
 export interface TransferPlanResponse {
   success: boolean;

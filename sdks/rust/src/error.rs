@@ -66,6 +66,24 @@ pub enum BeamApiError {
         message: Option<String>,
         body: String,
     },
+    #[error("insufficient_credits: {message}")]
+    InsufficientCredits {
+        status: u16,
+        message: String,
+        credits_required: Option<f64>,
+        credits_available: Option<f64>,
+        reason: Option<String>,
+    },
+    #[error("billing_account_not_linked: {message}")]
+    BillingAccountNotLinked { status: u16, message: String },
+    #[error("api_key_invalid: {message}")]
+    ApiKeyInvalid { status: u16, message: String },
+    #[error("permission_required: {message}")]
+    PermissionRequired {
+        status: u16,
+        message: String,
+        permission: Option<String>,
+    },
     #[error("JSON encoding failed: {0}")]
     Json(#[from] serde_json::Error),
     /// BeamCore reported the transfer as failed. The message is its `error_message`, verbatim.
@@ -161,6 +179,16 @@ impl BeamApiError {
                     .to_string(),
                 Some(*status),
             ),
+            BeamApiError::InsufficientCredits { status, .. } => {
+                ("insufficient_credits".into(), Some(*status))
+            }
+            BeamApiError::BillingAccountNotLinked { status, .. } => {
+                ("billing_account_not_linked".into(), Some(*status))
+            }
+            BeamApiError::ApiKeyInvalid { status, .. } => ("api_key_invalid".into(), Some(*status)),
+            BeamApiError::PermissionRequired { status, .. } => {
+                ("permission_required".into(), Some(*status))
+            }
             BeamApiError::Json(_) => ("Json".into(), None),
             BeamApiError::TransferFailed(_) => ("TransferFailed".into(), None),
             BeamApiError::StorageAccessDenied { code, .. } => (code.as_str().into(), None),
@@ -194,6 +222,10 @@ impl BeamApiError {
             BeamApiError::Request(_) => "Request",
             BeamApiError::Nats(_) => "Nats",
             BeamApiError::Lifecycle { .. } => "Lifecycle",
+            BeamApiError::InsufficientCredits { .. } => "InsufficientCredits",
+            BeamApiError::BillingAccountNotLinked { .. } => "BillingAccountNotLinked",
+            BeamApiError::ApiKeyInvalid { .. } => "ApiKeyInvalid",
+            BeamApiError::PermissionRequired { .. } => "PermissionRequired",
             BeamApiError::Json(_) => "Json",
             BeamApiError::TransferFailed(_) => "TransferFailed",
             BeamApiError::StorageAccessDenied { .. } => "StorageAccessDenied",

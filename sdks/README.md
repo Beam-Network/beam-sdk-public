@@ -9,6 +9,8 @@ This directory contains the language packages shipped from this repository.
 | CLI | `packages/cli` | npm: `@beam-network/cli` | `beam-send` binary for npm/npx |
 | Go | `sdks/go` | Go module: `github.com/Beam-Network/beam-sdk-public/sdks/go` | Transfer SDK |
 | Rust | `sdks/rust` | crates.io: `beam-network-sdk` | Transfer SDK |
+| Swift (iOS) | `sdks/swift` | Swift Package `BeamMedia` | Media SDK: calls, stages (WebRTC, SFrame E2EE) and LL-HLS playback ([README](swift/README.md)) |
+| Kotlin (Android) | `sdks/kotlin` | Android library `network.beam.media` | Media SDK: calls, stages (WebRTC, SFrame E2EE) and LL-HLS playback ([README](kotlin/README.md)) |
 
 Each SDK owns its package manifest, examples, changelog, and release process. Shared API contracts live in `specs/` so new languages can be added without copying protocol notes between packages.
 

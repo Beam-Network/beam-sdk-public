@@ -1,0 +1,53 @@
+# The Python bots on the bot kit (voice agent, transcription, live translation, music) as a Beam
+# action image.
+# Build from the repository root (the image is not published from this repository):
+#   docker build -f examples/server-voice-agent/action/Containerfile -t media-voice-agent:local .
+#
+# Licences: PyAV's binary wheels bundle an FFmpeg built with GPL libraries (libx264, libx265).
+# This image does not use them: it builds FFmpeg from source as LGPL-2.1 (--disable-gpl, no
+# x264/x265), with libopus and libvpx (BSD) only, and builds PyAV from source against it. The
+# last build step fails if a GPL encoder is present.
+#
+# GPU Workers (local speech to text with faster-whisper on CUDA): an NVIDIA CUDA runtime base and
+# the extra, for example
+#   --build-arg BASE_IMAGE=nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04 --build-arg EXTRAS=media-bot-whisper
+ARG BASE_IMAGE=python:3.12-slim-bookworm
+
+FROM ${BASE_IMAGE} AS build
+ARG FFMPEG_VERSION=7.1.1
+ARG PYAV_VERSION=14.4.0
+ARG EXTRAS="media-bot"
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config nasm curl xz-utils \
+      ca-certificates libopus-dev libvpx-dev \
+ && if ! command -v python3 >/dev/null; then apt-get install -y --no-install-recommends python3 python3-venv python3-dev; fi \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" | tar -xJ -C /tmp \
+ && cd "/tmp/ffmpeg-${FFMPEG_VERSION}" \
+ && ./configure --prefix=/opt/ffmpeg --enable-shared --disable-static --disable-programs --disable-doc \
+      --disable-gpl --disable-nonfree --disable-version3 --disable-autodetect --enable-libopus --enable-libvpx \
+ && make -j"$(nproc)" && make install && rm -rf "/tmp/ffmpeg-${FFMPEG_VERSION}"
+ENV PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig LD_LIBRARY_PATH=/opt/ffmpeg/lib PIP_NO_BINARY=av
+RUN python3 -m venv /opt/bot && /opt/bot/bin/pip install --no-cache-dir "av==${PYAV_VERSION}"
+COPY sdks/python /src/sdks/python
+RUN /opt/bot/bin/pip install --no-cache-dir "/src/sdks/python[$EXTRAS]"
+# PyAV must be the source build (an LGPL FFmpeg with libopus and libvpx, no GPL encoder).
+RUN /opt/bot/bin/python -c "import av; c = av.codecs_available; \
+assert not {'libx264', 'libx265'} & c, 'GPL encoder present'; assert {'libopus', 'libvpx'} <= c, 'libopus/libvpx missing'; \
+print('PyAV', av.__version__, 'FFmpeg', av.ffmpeg_version_info)"
+
+FROM ${BASE_IMAGE}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libopus0 $(apt-cache search --names-only '^libvpx[0-9]+$' | cut -d' ' -f1) \
+ && if ! command -v python3 >/dev/null; then apt-get install -y --no-install-recommends python3; fi \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/ffmpeg/lib /opt/ffmpeg/lib
+COPY --from=build /opt/bot /opt/bot
+ENV PATH=/opt/bot/bin:$PATH LD_LIBRARY_PATH=/opt/ffmpeg/lib PYTHONUNBUFFERED=1
+COPY examples/server-voice-agent/agent.py /action/agent.py
+COPY examples/server-transcription/transcribe.py /action/transcribe.py
+COPY examples/server-live-translation/translate.py /action/translate.py
+COPY examples/server-music-bot/music_bot.py /action/music_bot.py
+WORKDIR /action
+CMD ["python3", "/action/agent.py"]

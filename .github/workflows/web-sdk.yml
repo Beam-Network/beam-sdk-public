@@ -6,7 +6,8 @@ on:
     paths:
       - "packages/web-sdk/**"
       - "packages/web-sdk-server/**"
-      - "examples/rooms-and-broadcast/**"
+      - "examples/transfers/**"
+      - "examples/browser-media/**"
       - "package.json"
       - "tsconfig.base.json"
       - "eslint.config.mjs"
@@ -15,7 +16,8 @@ on:
     paths:
       - "packages/web-sdk/**"
       - "packages/web-sdk-server/**"
-      - "examples/rooms-and-broadcast/**"
+      - "examples/transfers/**"
+      - "examples/browser-media/**"
       - "package.json"
       - "tsconfig.base.json"
       - "eslint.config.mjs"

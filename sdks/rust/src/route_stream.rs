@@ -825,14 +825,20 @@ pub(crate) fn validate_compact_transfer_plan(
     Ok(())
 }
 
-pub(crate) fn transfer_id_for_idempotency_key(idempotency_key: Option<&str>) -> String {
+/// Transfer id for a caller idempotency key, scoped to the authenticated client: the same key
+/// under the same client always derives the same id, while the public id is not guessable from
+/// the key alone and two clients using one key never collide. No key derives a random id.
+pub(crate) fn transfer_id_for_idempotency_key(
+    client_id: &str,
+    idempotency_key: Option<&str>,
+) -> String {
     let Some(key) = idempotency_key
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
         return new_transfer_id();
     };
-    stable_uuid_from_identity(&format!("beam-transfer:{key}"))
+    stable_uuid_from_identity(&format!("beam-transfer:{client_id}:{key}"))
 }
 
 pub(crate) fn route_generation_id_for_prepare_idempotency_key(idempotency_key: &str) -> String {
@@ -853,6 +859,24 @@ pub(crate) fn validate_id(value: &str, name: &'static str) -> Result<(), BeamApi
         return Err(BeamApiError::InvalidId(name));
     }
     Ok(())
+}
+
+/// Accepts no billing parent, or 1 to 256 letters, digits and `. _ : @ / + = -`.
+pub(crate) fn validate_billing_parent(value: Option<&str>) -> Result<(), BeamApiError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let valid = (1..=256).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:@/+=-".contains(&byte));
+    if valid {
+        Ok(())
+    } else {
+        Err(BeamApiError::InvalidArgument(
+            "billing_parent must be 1 to 256 letters, digits and . _ : @ / + = -".to_string(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -965,17 +989,38 @@ mod tests {
         assert_eq!(sizes, vec![1_024, 1_024, 1_024, 1_024, 1_024, 1]);
     }
 
+    const CLIENT_ID: &str = "11111111-1111-4111-8111-111111111111";
+
     #[test]
     fn idempotent_prepare_reuses_route_generation() {
-        let transfer_id = transfer_id_for_idempotency_key(Some("studio-step-retry"));
+        let transfer_id = transfer_id_for_idempotency_key(CLIENT_ID, Some("studio-step-retry"));
         assert_eq!(
             transfer_id,
-            transfer_id_for_idempotency_key(Some(" studio-step-retry "))
+            transfer_id_for_idempotency_key(CLIENT_ID, Some(" studio-step-retry "))
         );
         let prepare_idempotency_key = format!("transfer:{transfer_id}:prepare");
         assert_eq!(
             route_generation_id_for_prepare_idempotency_key(&prepare_idempotency_key),
             route_generation_id_for_prepare_idempotency_key(&prepare_idempotency_key),
+        );
+    }
+
+    #[test]
+    fn transfer_ids_derive_from_the_client_identity_and_the_key() {
+        // Shared vector: client 11111111-1111-4111-8111-111111111111, key demo-key, every SDK.
+        let expected = "4affd9a5-09db-5139-b7ea-6c141867cc96";
+        assert_eq!(transfer_id_for_idempotency_key(CLIENT_ID, Some("demo-key")), expected);
+        assert_eq!(transfer_id_for_idempotency_key(CLIENT_ID, Some(" demo-key ")), expected);
+        assert_ne!(
+            transfer_id_for_idempotency_key(
+                "22222222-2222-4222-8222-222222222222",
+                Some("demo-key")
+            ),
+            expected
+        );
+        assert_ne!(
+            transfer_id_for_idempotency_key(CLIENT_ID, None),
+            transfer_id_for_idempotency_key(CLIENT_ID, Some(" "))
         );
     }
 }

@@ -14,6 +14,8 @@ export default tseslint.config(
       "**/node_modules/**",
       "**/coverage/**",
       "docs/api/**",
+      // Vendored media contracts: copied byte for byte, never edited.
+      "packages/web-sdk-server/src/contracts/**",
       "sdks/**",
       "packages/cli/**",
       "packages/vscode/**",
@@ -23,6 +25,9 @@ export default tseslint.config(
       // nothing to do with this monorepo's sources.
       "python/**",
       "**/.venv/**",
+      // Vendored media contracts, copied byte for byte; never edited here, so never
+      // linted here.
+      "packages/web-sdk/src/media/contracts/**",
     ],
   },
   js.configs.recommended,
@@ -43,7 +48,7 @@ export default tseslint.config(
   {
     // Tests reach into fakes and assert on loose shapes; the example is plain JS
     // that legitimately logs.
-    files: ["**/test/**/*.ts", "examples/**/*.js"],
+    files: ["**/test/**/*.ts", "examples/**/*.js", "examples/**/*.mjs"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-explicit-any": "off",
@@ -53,9 +58,16 @@ export default tseslint.config(
   {
     // The example is untyped JS, so its globals are declared here rather than
     // inferred from a tsconfig lib.
-    files: ["examples/**/*.js"],
+    files: ["examples/**/*.js", "examples/**/*.mjs"],
     languageOptions: {
       globals: {
+        Buffer: "readonly",
+        MediaStream: "readonly",
+        Option: "readonly",
+        history: "readonly",
+        location: "readonly",
+        setInterval: "readonly",
+        clearInterval: "readonly",
         console: "readonly",
         document: "readonly",
         process: "readonly",

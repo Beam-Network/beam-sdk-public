@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, InvalidStateError
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlsplit
 from uuid import UUID
 
+from beam_network_sdk import box
 from beam_network_sdk import huggingface as hf
 from beam_network_sdk._performance import current as current_performance
 from beam_network_sdk.cancellation import BeamCancellationToken, raise_if_cancelled
 from beam_network_sdk.models import (
     AzureProviderDestination,
     AzureProviderSource,
+    BoxProviderDestination,
+    BoxProviderSource,
     ChunkDestinationSigningTarget,
     ChunkSigningPlanItem,
     CompletedMultipartUpload,
@@ -85,12 +92,30 @@ def _s3v4_config(force_path_style: bool | None = None) -> Any:
     return Config(**options)
 
 
+def signed_url_lifetime_seconds(delivered_bytes: int) -> int:
+    """Default lifetime, in seconds, of a transfer's signed URLs.
+
+    One hour plus the delivered bytes (source bytes × destinations) at 100 MB/s, at most
+    seven days.
+    """
+    return min(604_800, 3_600 + -(-delivered_bytes // 100_000_000))
+
+
 def expires_at_iso(expires_in: int) -> str:
     return (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).isoformat()
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _earliest_expiry(expires_at: str, provider_expires_at: str | None) -> str:
+    """The earlier of a requested expiry and the one a provider imposes on its own URL."""
+    if provider_expires_at is None:
+        return expires_at
+    requested = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    provider = datetime.fromisoformat(provider_expires_at.replace("Z", "+00:00"))
+    return provider_expires_at if provider < requested else expires_at
 
 
 def _iso_millis(value: datetime) -> str:
@@ -264,6 +289,110 @@ def _require_s3_destination(
     return cast(S3CompatibleDestination, destination)
 
 
+BUCKET_LOCATION_TIMEOUT_SECONDS = 3.0
+_EMPTY_PAYLOAD_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+_BUCKET_LOCATION_ELEMENT = re.compile(
+    r"<LocationConstraint(?:\s[^>]*)?>([^<]*)</LocationConstraint>"
+)
+_BUCKET_LOCATION_VALUE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class BucketLocations:
+    def __init__(self) -> None:
+        self._lookups: dict[tuple[str, str], Future[str | None]] = {}
+        self._lock = threading.Lock()
+
+    def lookup(self, config: object) -> Future[str | None] | None:
+        endpoint = bucket_location_endpoint(config)
+        if endpoint is None:
+            return None
+        s3_config = cast(AnyS3CompatibleConfig, config)
+        key = (endpoint, s3_config.bucket)
+        with self._lock:
+            existing = self._lookups.get(key)
+            if existing is not None:
+                return existing
+            lookup: Future[str | None] = Future()
+            lookup.set_running_or_notify_cancel()
+            self._lookups[key] = lookup
+        timer = threading.Timer(
+            BUCKET_LOCATION_TIMEOUT_SECONDS, _settle_bucket_location, (lookup, None)
+        )
+        timer.daemon = True
+
+        def run() -> None:
+            value = read_bucket_location(s3_config, endpoint)
+            timer.cancel()
+            _settle_bucket_location(lookup, value)
+
+        timer.start()
+        threading.Thread(target=run, name="beam-bucket-location", daemon=True).start()
+        return lookup
+
+
+def _settle_bucket_location(lookup: Future[str | None], value: str | None) -> None:
+    with suppress(InvalidStateError):
+        lookup.set_result(value)
+
+
+def bucket_location_endpoint(config: object) -> str | None:
+    if not is_s3_compatible_provider(config):
+        return None
+    s3_config = cast(AnyS3CompatibleConfig, config)
+    if _has_text(s3_config.storage_location):
+        return None
+    try:
+        endpoint = s3_compatible_endpoint(s3_config)
+        host = (urlsplit(endpoint).hostname or "").rstrip(".") if endpoint else ""
+    except ValueError:
+        return None
+    if (
+        host.endswith(".r2.cloudflarestorage.com")
+        or host == "storage.googleapis.com"
+        or host.endswith(".storage.googleapis.com")
+    ):
+        return endpoint
+    return None
+
+
+def read_bucket_location(config: AnyS3CompatibleConfig, endpoint: str) -> str | None:
+    try:
+        import httpx  # type: ignore
+        from botocore.auth import S3SigV4Auth  # type: ignore
+        from botocore.awsrequest import AWSRequest  # type: ignore
+        from botocore.credentials import Credentials  # type: ignore
+
+        parts = urlsplit(endpoint)
+        base_path = parts.path.rstrip("/")
+        if s3_compatible_force_path_style(config, endpoint) is False:
+            url = f"{parts.scheme}://{config.bucket}.{parts.netloc}{base_path}/?location"
+        else:
+            url = f"{parts.scheme}://{parts.netloc}{base_path}/{quote(config.bucket, safe='')}?location"
+        session_token = getattr(config, "session_token", None)
+        request = AWSRequest(
+            method="GET", url=url, headers={"X-Amz-Content-SHA256": _EMPTY_PAYLOAD_SHA256}
+        )
+        S3SigV4Auth(
+            Credentials(
+                config.access_key_id,
+                config.secret_access_key.get_secret_value(),
+                session_token.get_secret_value() if session_token is not None else None,
+            ),
+            "s3",
+            s3_compatible_region(config),
+        ).add_auth(request)
+        response = httpx.get(
+            url, headers=dict(request.headers.items()), timeout=BUCKET_LOCATION_TIMEOUT_SECONDS
+        )
+        if not 200 <= response.status_code < 300:
+            return None
+        match = _BUCKET_LOCATION_ELEMENT.search(response.text)
+        value = match.group(1).strip() if match else ""
+        return value if _BUCKET_LOCATION_VALUE.fullmatch(value) else None
+    except Exception:
+        return None
+
+
 def _hippius_presign(
     base_url: str, token: str, bucket: str, key: str, action: str, expires_in: int
 ) -> str:
@@ -370,6 +499,19 @@ def prepare_provider_source(
             metadata=_huggingface_metadata(source, metadata.etag, metadata.commit_hash),
         )
 
+    if isinstance(source, BoxProviderSource):
+        info = box.file_info(source)
+        grant = box.download_url(source, info.version_id)
+        return PreparedHttpSource(
+            source_id=_source_id(index, source.source_id),
+            provider="box",
+            url=grant.url,
+            size=info.size,
+            filename=source.path or info.name,
+            expires_at=_earliest_expiry(expires_at_iso(expires_in), grant.expires_at),
+            metadata=_box_metadata(source, info),
+        )
+
     if isinstance(source, GCSProviderSource):
         raise NotImplementedError(
             "GCS source signing will be implemented in the GCS provider adapter"
@@ -391,7 +533,7 @@ def prepare_provider_source_for_plan(
 ) -> PlanningHttpSource:
     """Describe a source for ``plan`` without signing a read URL.
 
-    Reads provider metadata only (an S3 HEAD, a Hippius listing, or a Hub lookup).
+    Reads provider metadata only (an S3 HEAD, a Hippius listing, a Hub or a Box lookup).
     """
     if is_s3_compatible_provider(source):
         s3_source = _require_s3_source(source)
@@ -439,6 +581,16 @@ def prepare_provider_source_for_plan(
             metadata=_huggingface_metadata(source, metadata.etag, metadata.commit_hash),
         )
 
+    if isinstance(source, BoxProviderSource):
+        info = box.file_info(source)
+        return PlanningHttpSource(
+            source_id=_source_id(index, source.source_id),
+            provider="box",
+            size=info.size,
+            filename=source.path or info.name,
+            metadata=_box_metadata(source, info),
+        )
+
     if isinstance(source, (GCSProviderSource, AzureProviderSource)):
         raise NotImplementedError(f"{source.provider} source planning is not implemented")
 
@@ -450,6 +602,27 @@ def prepare_provider_destination(
     *,
     index: int = 0,
 ) -> PreparedDestination:
+    if isinstance(destination, BoxProviderSource):
+        raise TypeError(
+            "a BoxProviderSource is a Box source; a Box destination is a BoxProviderDestination"
+        )
+
+    if isinstance(destination, BoxProviderDestination):
+        # BeamCore names each file after its final object key; without a file name the key is
+        # the source's.
+        return PreparedDestination(
+            destination_id=_destination_id(index, destination.destination_id),
+            provider="box",
+            logical_prefix=destination.file_name,
+            metadata=_compact(
+                {
+                    "driver": "box",
+                    "storage_location": destination.storage_location,
+                    "folder_id": destination.folder_id,
+                }
+            ),
+        )
+
     if is_s3_compatible_provider(destination):
         s3_destination = cast(S3CompatibleDestination, destination)
         return PreparedDestination(
@@ -513,6 +686,62 @@ def prepare_provider_destination(
     raise TypeError(f"unsupported provider destination: {type(destination)!r}")
 
 
+def source_trusted_sha1(
+    source: ProviderSourceConfig,
+    prepared: PreparedHttpSource,
+    *,
+    client_factory: ClientFactory | None = None,
+) -> str | None:
+    """The whole-file SHA-1 of a source from a record its own store keeps, or ``None``.
+
+    A Box source gives its pinned version's SHA-1. An S3-compatible object gives its
+    full-object ``x-amz-checksum-sha1``, read with ``x-amz-checksum-mode: ENABLED`` and pinned
+    to the prepared ETag and version; a composite checksum of a multipart upload is not a
+    whole-file SHA-1.
+    """
+    if isinstance(source, BoxProviderSource):
+        sha1 = prepared.metadata.get("sha1")
+        if isinstance(sha1, str) and len(sha1) == 40:
+            try:
+                bytes.fromhex(sha1)
+            except ValueError:
+                return None
+            return sha1.lower()
+        return None
+    if is_s3_compatible_provider(source):
+        s3_source = _require_s3_source(source)
+        params: dict[str, Any] = {
+            "Bucket": s3_source.bucket,
+            "Key": s3_source.key,
+            "ChecksumMode": "ENABLED",
+        }
+        etag = prepared.metadata.get("etag")
+        version_id = prepared.metadata.get("version_id")
+        if isinstance(etag, str):
+            params["IfMatch"] = etag
+        if isinstance(version_id, str):
+            params["VersionId"] = version_id
+        head = _s3_client(s3_source, client_factory).head_object(**params)
+        return full_object_sha1_hex(head.get("ChecksumSHA1"), head.get("ChecksumType"))
+    return None
+
+
+def full_object_sha1_hex(checksum: object, checksum_type: object = None) -> str | None:
+    """A base64 S3 SHA-1 checksum as hex, when it covers the whole object."""
+    if (
+        not isinstance(checksum, str)
+        or not checksum
+        or "-" in checksum
+        or (checksum_type is not None and checksum_type != "FULL_OBJECT")
+    ):
+        return None
+    try:
+        digest = base64.b64decode(checksum, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return digest.hex() if len(digest) == 20 else None
+
+
 def _huggingface_metadata(
     config: HuggingFaceProviderSource | HuggingFaceProviderDestination,
     etag: str | None = None,
@@ -536,6 +765,37 @@ def _huggingface_metadata(
     return metadata
 
 
+def _box_metadata(source: BoxProviderSource, info: box.BoxFileInfo) -> dict[str, Any]:
+    return _compact(
+        {
+            "driver": "box",
+            "storage_location": source.storage_location,
+            "file_id": info.file_id,
+            # Read back as the source pin: every resolved download URL targets this version.
+            "version_id": info.version_id,
+            "sha1": info.sha1,
+            # Box's item etag is a revision counter, not an HTTP ETag, so it is never If-Match.
+            "box_etag": info.etag,
+            "name": info.name,
+        }
+    )
+
+
+def _box_source_grant(
+    source: BoxProviderSource, *, if_match: str | None, version_id: str | None
+) -> box.BoxDownloadGrant:
+    """Box pins a read by file version, never by ETag.
+
+    ``version_id`` comes from the prepared source metadata, so every URL a transfer resolves
+    points at the version it was prepared with.
+    """
+    if if_match:
+        raise ValueError("Box source reads pin a file version, not an ETag")
+    if not version_id:
+        raise ValueError("Box source reads require the prepared file version_id")
+    return box.download_url(source, version_id)
+
+
 def _range_header_for_chunk(chunk: ChunkSigningPlanItem) -> str:
     start = max(0, int(chunk.source_offset))
     size = max(1, int(chunk.chunk_size))
@@ -550,12 +810,18 @@ def _sign_source_route(
     if_match: str | None = None,
     version_id: str | None = None,
     client_factory: ClientFactory | None = None,
-) -> tuple[str, dict[str, str]]:
+) -> tuple[str, dict[str, str], str | None]:
+    """Sign one chunk read: the URL, its headers, and any expiry the provider imposes."""
     range_header = _range_header_for_chunk(chunk)
     headers = {"Range": range_header}
 
     if source is None:
-        return chunk.source_url, headers
+        return chunk.source_url, headers, None
+
+    if isinstance(source, BoxProviderSource):
+        # Re-resolving mints a fresh download URL for the pinned version; the token stays here.
+        grant = _box_source_grant(source, if_match=if_match, version_id=version_id)
+        return grant.url, headers, grant.expires_at
 
     if is_s3_compatible_provider(source):
         s3_source = _require_s3_source(source)
@@ -571,7 +837,7 @@ def _sign_source_route(
         if version_id:
             params["VersionId"] = version_id
         url = client.generate_presigned_url("get_object", Params=params, ExpiresIn=expires_in)
-        return str(url), headers
+        return str(url), headers, None
 
     if isinstance(source, HippiusProviderSource):
         url = _hippius_presign(
@@ -582,11 +848,11 @@ def _sign_source_route(
             "get",
             expires_in,
         )
-        return url, headers
+        return url, headers, None
 
     if isinstance(source, HuggingFaceProviderSource):
         # Re-resolving mints a fresh presigned CDN URL; the token stays here.
-        return hf.file_metadata(source).url, headers
+        return hf.file_metadata(source).url, headers, None
 
     raise TypeError(f"source signing is not implemented for provider source: {type(source)!r}")
 
@@ -602,17 +868,61 @@ def sign_source_read_range(
     client_factory: ClientFactory | None = None,
 ) -> dict[str, Any]:
     """Sign a read of ``length`` bytes at ``offset``, optionally pinned to an ETag/version."""
+    return _sign_source_read(
+        source,
+        range_header=f"bytes={offset}-{offset + length - 1}",
+        expires_in=expires_in,
+        if_match=if_match,
+        version_id=version_id,
+        client_factory=client_factory,
+    )
+
+
+def sign_source_object(
+    source: ProviderSourceConfig,
+    *,
+    expires_in: int,
+    if_match: str | None = None,
+    version_id: str | None = None,
+    client_factory: ClientFactory | None = None,
+) -> dict[str, Any]:
+    """Sign one GET of a whole source: no ``Range``, pinned as its range reads are.
+
+    ``If-Match`` carries ``if_match`` and the URL the ``version_id`` version. The grant is valid
+    for ``expires_in`` seconds or until the provider's own URL expires, whichever comes first.
+    """
+    return _sign_source_read(
+        source,
+        range_header=None,
+        expires_in=expires_in,
+        if_match=if_match,
+        version_id=version_id,
+        client_factory=client_factory,
+    )
+
+
+def _sign_source_read(
+    source: ProviderSourceConfig,
+    *,
+    range_header: str | None,
+    expires_in: int,
+    if_match: str | None,
+    version_id: str | None,
+    client_factory: ClientFactory | None,
+) -> dict[str, Any]:
+    """Sign one read of a source: of ``range_header``, or of the whole object when it is None."""
     expires_at = expires_at_iso(expires_in)
-    range_header = f"bytes={offset}-{offset + length - 1}"
-    headers = {"Range": range_header}
-    if is_s3_compatible_provider(source):
+    headers = {"Range": range_header} if range_header is not None else {}
+    if isinstance(source, BoxProviderSource):
+        grant = _box_source_grant(source, if_match=if_match, version_id=version_id)
+        url = grant.url
+        expires_at = _earliest_expiry(expires_at, grant.expires_at)
+    elif is_s3_compatible_provider(source):
         s3_source = _require_s3_source(source)
         client = _s3_client(s3_source, client_factory)
-        params: dict[str, Any] = {
-            "Bucket": s3_source.bucket,
-            "Key": s3_source.key,
-            "Range": range_header,
-        }
+        params: dict[str, Any] = {"Bucket": s3_source.bucket, "Key": s3_source.key}
+        if range_header is not None:
+            params["Range"] = range_header
         if if_match:
             params["IfMatch"] = if_match
             headers["If-Match"] = if_match
@@ -620,7 +930,7 @@ def sign_source_read_range(
             params["VersionId"] = version_id
         url = client.generate_presigned_url("get_object", Params=params, ExpiresIn=expires_in)
     elif if_match or version_id:
-        raise ValueError("conditional source ranges require S3-compatible storage")
+        raise ValueError("conditional source reads require S3-compatible storage")
     elif isinstance(source, HippiusProviderSource):
         url = _hippius_presign(
             source.base_url,
@@ -633,7 +943,7 @@ def sign_source_read_range(
     elif isinstance(source, HuggingFaceProviderSource):
         url = hf.file_metadata(source).url
     else:
-        raise TypeError(f"source range signing is unsupported for {type(source)!r}")
+        raise TypeError(f"source read signing is unsupported for {type(source)!r}")
     return {
         "url": str(url),
         "headers": headers,
@@ -722,7 +1032,7 @@ def source_chunk_grant(
     client_factory: ClientFactory | None = None,
 ) -> tuple[str, dict[str, str], str]:
     expires_at = expires_at_iso(expires_in)
-    url, headers = _sign_source_route(
+    url, headers, provider_expires_at = _sign_source_route(
         chunk=chunk,
         source=source,
         expires_in=expires_in,
@@ -730,7 +1040,11 @@ def source_chunk_grant(
         version_id=version_id,
         client_factory=client_factory,
     )
-    return url, headers, bounded_grant_expiry(url, expires_at)
+    return (
+        url,
+        headers,
+        bounded_grant_expiry(url, _earliest_expiry(expires_at, provider_expires_at)),
+    )
 
 
 def release_provider_clients(

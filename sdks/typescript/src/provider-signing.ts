@@ -13,13 +13,17 @@ import {
 import { UploadPartCopyCommand, DeleteObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import type { RouteRecoverySignChunk } from "./nats-control.js";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { fastPresign, type FastPresignRequest } from "./s3-fast-presign.js";
 import {
   huggingFaceEndpoint,
   huggingFaceFileMetadata,
   huggingFaceRepoType,
   huggingFaceRevision
 } from "./huggingface.js";
+import { boxDownloadUrl, boxFileInfo, isBoxDestinationConfig, type BoxFileInfo } from "./box.js";
 import type {
+  BoxDestinationConfig,
+  BoxProviderConfig,
   ChunkDestinationSigningTarget,
   ChunkSigningPlanItem,
   HippiusProviderConfig,
@@ -104,8 +108,21 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/**
+ * Default lifetime, in seconds, of a transfer's signed URLs: one hour plus the delivered bytes
+ * (source bytes × destinations) at 100 MB/s, at most seven days.
+ */
+export function signedUrlLifetimeSeconds(deliveredBytes: number): number {
+  return Math.min(604_800, 3_600 + Math.ceil(deliveredBytes / 100_000_000));
+}
+
 export function expiresAtIso(expiresIn: number): string {
   return new Date((Math.floor(Date.now() / 1000) + expiresIn) * 1000).toISOString();
+}
+
+/** The earlier of a requested expiry and the one a provider imposes on its own URL, if any. */
+export function earliestExpiry(expiresAt: string, providerExpiresAt?: string): string {
+  return providerExpiresAt && Date.parse(providerExpiresAt) < Date.parse(expiresAt) ? providerExpiresAt : expiresAt;
 }
 
 export async function prepareProviderSource(
@@ -176,6 +193,22 @@ export async function prepareProviderSource(
     };
   }
 
+  if (isBoxProvider(source)) {
+    const info = await boxFileInfo(fetchImpl, source, options.signal);
+    // The link may be shared with other signers, so it is resolved without this caller's signal.
+    const grant = await boxDownloadUrl(baseFetch, source, info.versionId, options.signal);
+    return {
+      source_id: source.id ?? `src_${index}`,
+      type: "http",
+      provider: "box",
+      url: grant.url,
+      size: info.size,
+      filename: source.path ?? info.name,
+      expires_at: earliestExpiry(expiresAtIso(expiresIn), grant.expiresAt),
+      metadata: boxMetadata(source, info)
+    };
+  }
+
   return unsupportedProviderConfig(source);
 }
 
@@ -231,6 +264,18 @@ export async function prepareProviderSourceForPlan(
     };
   }
 
+  if (isBoxProvider(source)) {
+    const info = await boxFileInfo(options.fetchImpl ?? globalThis.fetch, source);
+    return {
+      source_id: source.id ?? `src_${index}`,
+      type: "http",
+      provider: "box",
+      size: info.size,
+      filename: source.path ?? info.name,
+      metadata: boxMetadata(source, info)
+    };
+  }
+
   return unsupportedProviderConfig(source);
 }
 
@@ -240,6 +285,20 @@ export function prepareProviderDestination(
 ): PreparedDestination {
   const index = options.index ?? 0;
   const destinationId = destination.id ?? `dst_${index}`;
+
+  if (isBoxProvider(destination)) {
+    throw new Error("a BoxProviderConfig is a Box source; a Box destination is a BoxDestinationConfig");
+  }
+
+  if (isBoxDestinationConfig(destination)) {
+    return {
+      destination_id: destinationId,
+      provider: "box",
+      // BeamCore names each file after its final object key; without a file name the key is the source's.
+      ...(destination.file_name ? { logical_prefix: destination.file_name } : {}),
+      metadata: boxDestinationMetadata(destination)
+    };
+  }
 
   if (isS3CompatibleProvider(destination)) {
     const endpoint = s3CompatibleEndpoint(destination);
@@ -277,6 +336,43 @@ export function prepareProviderDestination(
   }
 
   return unsupportedProviderConfig(destination);
+}
+
+/**
+ * The whole-file SHA-1 of a source from a record the source's own store keeps, or null when
+ * there is none: a Box source's pinned version SHA-1, or an S3-compatible object's full-object
+ * `x-amz-checksum-sha1` (read with `x-amz-checksum-mode: ENABLED`, pinned to the prepared ETag
+ * and version). A composite checksum of a multipart upload is not a whole-file SHA-1.
+ */
+export async function sourceTrustedSha1(
+  source: ProviderSourceConfig,
+  prepared: PreparedHttpSource,
+  options: { signal?: AbortSignal } = {}
+): Promise<string | null> {
+  if (isBoxProvider(source)) {
+    const sha1 = prepared.metadata?.sha1;
+    return typeof sha1 === "string" && /^[0-9a-f]{40}$/i.test(sha1) ? sha1.toLowerCase() : null;
+  }
+  if (isS3CompatibleProvider(source)) {
+    const etag = prepared.metadata?.etag;
+    const versionId = prepared.metadata?.version_id;
+    const head = await createS3CompatibleClient(source).send(new HeadObjectCommand({
+      Bucket: source.bucket,
+      Key: source.key,
+      ChecksumMode: "ENABLED",
+      ...(typeof etag === "string" ? { IfMatch: etag } : {}),
+      ...(typeof versionId === "string" ? { VersionId: versionId } : {})
+    }), { abortSignal: options.signal });
+    return fullObjectSha1Hex(head.ChecksumSHA1, head.ChecksumType);
+  }
+  return null;
+}
+
+/** A base64 S3 SHA-1 checksum as hex, when it covers the whole object. */
+export function fullObjectSha1Hex(checksum: string | undefined, checksumType: string | undefined): string | null {
+  if (!checksum || (checksumType !== undefined && checksumType !== "FULL_OBJECT") || checksum.includes("-")) return null;
+  const digest = Buffer.from(checksum, "base64");
+  return digest.length === 20 && digest.toString("base64") === checksum ? digest.toString("hex") : null;
 }
 
 export async function createMultipartUpload(input: {
@@ -451,7 +547,7 @@ export type SourceRouteGrant = { url: string; headers: Record<string, string>; e
 export async function signSourceChunk(input: Parameters<typeof signSourceRoute>[0]): Promise<SourceRouteGrant> {
   const expiresAt = expiresAtIso(input.expiresIn);
   const grant = await signSourceRoute(input);
-  return { ...grant, expiresAt: boundedGrantExpiry(grant.url, expiresAt) };
+  return { url: grant.url, headers: grant.headers, expiresAt: boundedGrantExpiry(grant.url, earliestExpiry(expiresAt, grant.expiresAt)) };
 }
 
 export async function signDestinationRoute(input: {
@@ -546,27 +642,56 @@ export async function signSourceReadRange(input: {
   length: number;
   expiresIn: number;
   fetchImpl?: typeof fetch;
-}): Promise<{ url: string; headers: Record<string, string> }> {
-  const range = rangeHeaderForRange(input.offset, input.length);
+}): Promise<{ url: string; headers: Record<string, string>; expiresAt?: string }> {
+  return signSourceRead(input, rangeHeaderForRange(input.offset, input.length));
+}
+
+/**
+ * Signs one GET of a whole source: no `Range`, pinned as its range reads are (`If-Match` with
+ * `ifMatch`, the `versionId` version), valid for `expiresIn` seconds or until the provider's own
+ * URL expires, whichever comes first.
+ */
+export async function signSourceObject(input: {
+  source: ProviderSourceConfig;
+  ifMatch?: string;
+  versionId?: string;
+  expiresIn: number;
+  fetchImpl?: typeof fetch;
+}): Promise<SourceRouteGrant> {
+  const expiresAt = expiresAtIso(input.expiresIn);
+  const grant = await signSourceRead(input, null);
+  return { url: grant.url, headers: grant.headers, expiresAt: boundedGrantExpiry(grant.url, earliestExpiry(expiresAt, grant.expiresAt)) };
+}
+
+/** Signs one read of a source: of `range`, or of the whole object when it is null. */
+async function signSourceRead(input: {
+  source: ProviderSourceConfig;
+  ifMatch?: string;
+  versionId?: string;
+  expiresIn: number;
+  fetchImpl?: typeof fetch;
+}, range: string | null): Promise<{ url: string; headers: Record<string, string>; expiresAt?: string }> {
+  const rangeHeaders: Record<string, string> = range ? { Range: range } : {};
+  if (isBoxProvider(input.source)) {
+    const grant = await boxSourceGrant(input.source, input, input.fetchImpl ?? globalThis.fetch);
+    return { url: grant.url, headers: rangeHeaders, expiresAt: grant.expiresAt };
+  }
+
   if (isS3CompatibleProvider(input.source)) {
-    const client = createS3CompatibleClient(input.source);
     return {
-      url: await getSignedUrl(
-        client,
-        new GetObjectCommand({
-          Bucket: input.source.bucket,
-          Key: input.source.key,
-          Range: range,
-          IfMatch: input.ifMatch,
-          VersionId: input.versionId
-        }),
-        { expiresIn: input.expiresIn }
-      ),
-      headers: { Range: range, ...(input.ifMatch ? { "If-Match": input.ifMatch } : {}) }
+      url: await presignGetObject(input.source, {
+        bucket: input.source.bucket,
+        key: input.source.key,
+        range,
+        ifMatch: input.ifMatch,
+        versionId: input.versionId,
+        expiresIn: input.expiresIn
+      }),
+      headers: { ...rangeHeaders, ...(input.ifMatch ? { "If-Match": input.ifMatch } : {}) }
     };
   }
 
-  if (input.ifMatch || input.versionId) throw new Error("conditional source ranges require S3-compatible storage");
+  if (input.ifMatch || input.versionId) throw new Error("conditional source reads require S3-compatible storage");
 
   if (isHippiusProvider(input.source)) {
     return {
@@ -579,13 +704,13 @@ export async function signSourceReadRange(input: {
         "get",
         input.expiresIn
       ),
-      headers: { Range: range }
+      headers: rangeHeaders
     };
   }
 
   if (isHuggingFaceProvider(input.source)) {
     const metadata = await huggingFaceFileMetadata(input.fetchImpl ?? globalThis.fetch, input.source);
-    return { url: metadata.url, headers: { Range: range } };
+    return { url: metadata.url, headers: rangeHeaders };
   }
 
   return unsupportedProviderConfig(input.source);
@@ -602,18 +727,14 @@ export async function signDestinationReadRange(input: {
 }): Promise<{ url: string; headers: Record<string, string> }> {
   const range = rangeHeaderForRange(input.offset, input.length);
   if (isS3CompatibleProvider(input.destination)) {
-    const client = createS3CompatibleClient(input.destination);
     return {
-      url: await getSignedUrl(
-        client,
-        new GetObjectCommand({
-          Bucket: input.destination.bucket,
-          Key: input.objectKey,
-          Range: range,
-          IfMatch: input.ifMatch
-        }),
-        { expiresIn: input.expiresIn }
-      ),
+      url: await presignGetObject(input.destination, {
+        bucket: input.destination.bucket,
+        key: input.objectKey,
+        range,
+        ifMatch: input.ifMatch,
+        expiresIn: input.expiresIn
+      }),
       headers: { Range: range, ...(input.ifMatch ? { "If-Match": input.ifMatch } : {}) }
     };
   }
@@ -656,26 +777,28 @@ async function signSourceRoute(input: {
   versionId?: string;
   expiresIn: number;
   fetchImpl?: typeof fetch;
-}): Promise<{ url: string; headers: Record<string, string> }> {
+}): Promise<{ url: string; headers: Record<string, string>; expiresAt?: string }> {
   const range = rangeHeaderForChunk(input.chunk);
   if (!input.source) {
     return { url: input.fallbackUrl, headers: { Range: range } };
   }
 
+  if (isBoxProvider(input.source)) {
+    // Re-resolving mints a fresh download URL for the pinned version; the token stays here.
+    const grant = await boxSourceGrant(input.source, input, input.fetchImpl ?? globalThis.fetch);
+    return { url: grant.url, headers: { Range: range }, expiresAt: grant.expiresAt };
+  }
+
   if (isS3CompatibleProvider(input.source)) {
-    const client = createS3CompatibleClient(input.source);
     return {
-      url: await getSignedUrl(
-        client,
-        new GetObjectCommand({
-          Bucket: input.source.bucket,
-          Key: input.source.key,
-          Range: range,
-          IfMatch: input.ifMatch,
-          VersionId: input.versionId
-        }),
-        { expiresIn: input.expiresIn }
-      ),
+      url: await presignGetObject(input.source, {
+        bucket: input.source.bucket,
+        key: input.source.key,
+        range,
+        ifMatch: input.ifMatch,
+        versionId: input.versionId,
+        expiresIn: input.expiresIn
+      }),
       headers: { Range: range, ...(input.ifMatch ? { "If-Match": input.ifMatch } : {}) }
     };
   }
@@ -713,22 +836,31 @@ export async function signDestinationUrl(input: {
   fetchImpl?: typeof fetch;
 }): Promise<string> {
   if (isS3CompatibleProvider(input.destination)) {
-    const client = createS3CompatibleClient(input.destination);
     if (input.uploadId && input.partNumber) {
-      return getSignedUrl(
-        client,
-        new UploadPartCommand({
-          Bucket: input.destination.bucket,
-          Key: input.objectKey,
-          UploadId: input.uploadId,
-          PartNumber: input.partNumber,
-          ContentMD5: input.contentMd5
-        }),
-        { expiresIn: input.expiresIn }
-      );
+      const { destination, uploadId, partNumber } = input;
+      const scope = fastPresignScope(destination);
+      return fastPresign({
+        ...scope,
+        shape: JSON.stringify(["UploadPart", destination.bucket, input.objectKey, uploadId, Boolean(input.contentMd5)]),
+        method: "PUT",
+        headers: input.contentMd5 ? { "content-md5": input.contentMd5 } : {},
+        partNumber,
+        expiresIn: input.expiresIn,
+        aws: (signingDate) => getSignedUrl(
+          scope.client,
+          new UploadPartCommand({
+            Bucket: destination.bucket,
+            Key: input.objectKey,
+            UploadId: uploadId,
+            PartNumber: partNumber,
+            ContentMD5: input.contentMd5
+          }),
+          { expiresIn: input.expiresIn, signingDate }
+        )
+      });
     }
     return getSignedUrl(
-      client,
+      createS3CompatibleClient(input.destination),
       new PutObjectCommand({ Bucket: input.destination.bucket, Key: input.objectKey, ContentMD5: input.contentMd5 }),
       { expiresIn: input.expiresIn }
     );
@@ -760,6 +892,47 @@ export function releaseProviderClients(configs: Array<ProviderSourceConfig | Pro
     s3ClientCache.delete(config);
     cached?.client.destroy();
   }
+}
+
+function fastPresignScope(source: AnyS3CompatibleProviderConfig): Pick<FastPresignRequest, "clientIdentity" | "secretAccessKey" | "nowMs"> & { client: S3Client } {
+  const endpoint = s3CompatibleEndpoint(source);
+  const client = createS3CompatibleClient(source, endpoint);
+  const clockOffset = (client.config as { systemClockOffset?: number }).systemClockOffset;
+  return {
+    clientIdentity: s3ClientCacheKey(source, endpoint),
+    secretAccessKey: source.secret_access_key,
+    nowMs: Date.now() + (typeof clockOffset === "number" ? clockOffset : 0),
+    client
+  };
+}
+
+function presignGetObject(config: AnyS3CompatibleProviderConfig, input: {
+  bucket: string;
+  key: string;
+  range: string | null;
+  ifMatch?: string;
+  versionId?: string;
+  expiresIn: number;
+}): Promise<string> {
+  const scope = fastPresignScope(config);
+  return fastPresign({
+    ...scope,
+    shape: JSON.stringify(["GetObject", input.bucket, input.key, input.versionId ?? null, Boolean(input.range), Boolean(input.ifMatch)]),
+    method: "GET",
+    headers: { ...(input.range ? { range: input.range } : {}), ...(input.ifMatch ? { "if-match": input.ifMatch } : {}) },
+    expiresIn: input.expiresIn,
+    aws: (signingDate) => getSignedUrl(
+      scope.client,
+      new GetObjectCommand({
+        Bucket: input.bucket,
+        Key: input.key,
+        Range: input.range ?? undefined,
+        IfMatch: input.ifMatch,
+        VersionId: input.versionId
+      }),
+      { expiresIn: input.expiresIn, signingDate }
+    )
+  });
 }
 
 function s3ClientCacheKey(source: AnyS3CompatibleProviderConfig, endpoint: string | undefined): string {
@@ -871,6 +1044,108 @@ function s3CompatibleMetadata(
   });
 }
 
+export const BUCKET_LOCATION_TIMEOUT_MS = 3_000;
+
+export class BucketLocations {
+  private readonly lookups = new Map<string, Promise<string | undefined>>();
+
+  constructor(private readonly fetchImpl: typeof fetch = globalThis.fetch) {}
+
+  lookup(config: ProviderSourceConfig | ProviderDestinationConfig): Promise<string | undefined> {
+    const endpoint = bucketLocationEndpoint(config);
+    if (!endpoint || !isS3CompatibleProvider(config)) return Promise.resolve(undefined);
+    const key = JSON.stringify([endpoint, config.bucket]);
+    let lookup = this.lookups.get(key);
+    if (!lookup) {
+      lookup = readBucketLocation(config, endpoint, this.fetchImpl);
+      this.lookups.set(key, lookup);
+    }
+    return lookup;
+  }
+}
+
+function bucketLocationEndpoint(config: ProviderSourceConfig | ProviderDestinationConfig): string | undefined {
+  if (!isS3CompatibleProvider(config) || hasText(config.storage_location)) return undefined;
+  try {
+    const endpoint = s3CompatibleEndpoint(config);
+    if (!endpoint) return undefined;
+    const host = new URL(endpoint).hostname.toLowerCase().replace(/\.$/, "");
+    return host.endsWith(".r2.cloudflarestorage.com") || host === "storage.googleapis.com" || host.endsWith(".storage.googleapis.com")
+      ? endpoint
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readBucketLocation(
+  config: AnyS3CompatibleProviderConfig,
+  endpoint: string,
+  fetchImpl: typeof fetch
+): Promise<string | undefined> {
+  try {
+    const signal = AbortSignal.timeout(BUCKET_LOCATION_TIMEOUT_MS);
+    const { url, headers } = await signBucketLocationRequest(config, endpoint, new Date());
+    const response = await fetchImpl(url, { headers, signal });
+    const body = await response.text();
+    return response.ok ? bucketLocationValue(body) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function signBucketLocationRequest(
+  config: AnyS3CompatibleProviderConfig,
+  endpoint: string,
+  now: Date
+): Promise<{ url: string; headers: Record<string, string> }> {
+  const { createHash, createHmac } = await import("node:crypto");
+  const base = new URL(endpoint);
+  const basePath = base.pathname.replace(/\/+$/, "");
+  const bucket = encodeURIComponent(config.bucket);
+  const target = s3CompatibleForcePathStyle(config, endpoint) === false
+    ? new URL(`${base.protocol}//${config.bucket}.${base.host}${basePath}/?location`)
+    : new URL(`${base.protocol}//${base.host}${basePath}/${bucket}?location`);
+  const date = now.toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const day = date.slice(0, 8);
+  const region = s3CompatibleRegion(config);
+  const payloadHash = createHash("sha256").update("").digest("hex");
+  const sessionToken = "session_token" in config ? config.session_token : undefined;
+  const signed: Record<string, string> = {
+    host: target.host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": date,
+    ...(sessionToken ? { "x-amz-security-token": sessionToken } : {})
+  };
+  const names = Object.keys(signed).sort();
+  const canonicalRequest = [
+    "GET",
+    target.pathname,
+    "location=",
+    names.map((name) => `${name}:${signed[name]}\n`).join(""),
+    names.join(";"),
+    payloadHash
+  ].join("\n");
+  const scope = `${day}/${region}/s3/aws4_request`;
+  const stringToSign = `AWS4-HMAC-SHA256\n${date}\n${scope}\n${createHash("sha256").update(canonicalRequest).digest("hex")}`;
+  const hmac = (key: string | Buffer, value: string) => createHmac("sha256", key).update(value).digest();
+  const signingKey = hmac(hmac(hmac(hmac(`AWS4${config.secret_access_key}`, day), region), "s3"), "aws4_request");
+  const signature = createHmac("sha256", signingKey).update(stringToSign).digest("hex");
+  const { host: _host, ...headers } = signed;
+  return {
+    url: target.toString(),
+    headers: {
+      ...headers,
+      authorization: `AWS4-HMAC-SHA256 Credential=${config.access_key_id}/${scope}, SignedHeaders=${names.join(";")}, Signature=${signature}`
+    }
+  };
+}
+
+function bucketLocationValue(body: string): string | undefined {
+  const value = /<LocationConstraint(?:\s[^>]*)?>([^<]*)<\/LocationConstraint>/.exec(body)?.[1]?.trim();
+  return value && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined;
+}
+
 function isHippiusProvider(
   config: ProviderSourceConfig | ProviderDestinationConfig
 ): config is HippiusProviderConfig {
@@ -881,6 +1156,44 @@ export function isHuggingFaceProvider(
   config: ProviderSourceConfig | ProviderDestinationConfig
 ): config is HuggingFaceProviderConfig {
   return config.provider === "huggingface" && "repo_id" in config;
+}
+
+export function isBoxProvider(
+  config: ProviderSourceConfig | ProviderDestinationConfig
+): config is BoxProviderConfig {
+  return config.provider === "box" && "file_id" in config;
+}
+
+/**
+ * Box pins a read by file version, never by ETag. `version_id` comes from the prepared source
+ * metadata, so every URL a transfer resolves points at the version it was prepared with.
+ */
+function boxSourceGrant(
+  source: BoxProviderConfig,
+  pin: { ifMatch?: string; versionId?: string },
+  fetchImpl: typeof fetch
+): ReturnType<typeof boxDownloadUrl> {
+  if (pin.ifMatch) throw new Error("Box source reads pin a file version, not an ETag");
+  if (!pin.versionId) throw new Error("Box source reads require the prepared file version_id");
+  return boxDownloadUrl(fetchImpl, source, pin.versionId);
+}
+
+function boxDestinationMetadata(config: BoxDestinationConfig): Record<string, unknown> {
+  return compactMetadata({ driver: "box", storage_location: config.storage_location, folder_id: config.folder_id });
+}
+
+function boxMetadata(config: BoxProviderConfig, info: BoxFileInfo): Record<string, unknown> {
+  return compactMetadata({
+    driver: "box",
+    storage_location: config.storage_location,
+    file_id: info.fileId,
+    // Read back as the source pin: every resolved download URL targets this file version.
+    version_id: info.versionId,
+    sha1: info.sha1,
+    // Box's item etag is a revision counter, not an HTTP ETag, so it is not offered as If-Match.
+    box_etag: info.etag,
+    name: info.name
+  });
 }
 
 function huggingFaceMetadata(
@@ -956,8 +1269,10 @@ function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+/** Names the provider only: a config carries credentials. */
 function unsupportedProviderConfig(value: unknown): never {
-  throw new Error(`Unsupported provider config: ${JSON.stringify(value)}`);
+  const provider = value && typeof value === "object" ? (value as { provider?: unknown }).provider : undefined;
+  throw new Error(`Unsupported provider config: ${typeof provider === "string" ? provider : typeof value}`);
 }
 
 function copySourceHeader(destination: AnyS3CompatibleProviderConfig, objectKey: string): string {

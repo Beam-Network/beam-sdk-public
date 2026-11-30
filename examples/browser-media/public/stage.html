@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Beam stage example</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <nav><a href="/">examples</a><a href="/call.html">call</a><a href="/broadcast.html">broadcast</a></nav>
+    <h1>Stage</h1>
+    <div class="controls">
+      <input id="session" placeholder="msn_… (a stage session)" />
+      <button id="create" type="button">New stage</button>
+      <button id="listen" type="button" class="primary">Listen</button>
+      <button id="promote" type="button" disabled>Come on stage</button>
+      <button id="speak" type="button" disabled>Speak</button>
+      <button id="leave" type="button" disabled>Leave</button>
+      <span id="state" class="stats">not connected</span>
+    </div>
+    <p id="listeners" class="stats"></p>
+    <div id="tiles" class="grid"></div>
+    <ul id="events" class="log" aria-live="polite"></ul>
+    <script type="module" src="/stage.js"></script>
+  </body>
+</html>

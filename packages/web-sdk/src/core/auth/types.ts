@@ -9,15 +9,7 @@
 /**
  * Scopes a browser session can hold.
  */
-export type BeamScope =
-  | "rooms:create"
-  | "rooms:join"
-  | "room:read"
-  | "broadcast:publish"
-  | "broadcast:watch"
-  | "transfers:create"
-  | "transfers:read"
-  | "transfers:cancel";
+export type BeamScope = "transfers:create" | "transfers:read" | "transfers:cancel";
 
 /** The token response every mint path returns. Mirrors an OAuth token response. */
 export interface BeamTokenResponse {

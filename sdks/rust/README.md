@@ -103,6 +103,41 @@ Source and destination credentials must not be restricted to specific IP address
 When storage refuses access, `wait_for_transfer` returns `BeamApiError::StorageAccessDenied`
 (`code` is `source_access_denied` or `destination_access_denied`).
 
+### Credit and key errors
+
+Credit, billing, key and permission refusals return these variants, each with `status` and
+`message`:
+
+- `BeamApiError::InsufficientCredits` (402, `insufficient_credits`): `credits_required` and
+  `credits_available` (`Option<f64>`, `None` when unknown) and `reason` (`pool_exhausted`,
+  `key_cap_exhausted`, `key_budget_blocked`, or `None`).
+- `BeamApiError::BillingAccountNotLinked` (402, `billing_account_not_linked`): the API key has
+  no billing account.
+- `BeamApiError::ApiKeyInvalid` (401 or 403, `api_key_invalid`): the API key is unknown,
+  expired, revoked or disabled.
+- `BeamApiError::PermissionRequired` (403, `permission_required`): `permission` names the
+  permission the key needs.
+
+`BeamClient::on_warning` receives each `BeamWarning` attached to lifecycle replies, such as
+`credits_low` when the credit balance is at or below the low threshold (`detail` carries
+`remaining` and `low_threshold`). Each distinct warning message is delivered once per client.
+
+### Billing parent
+
+`billing_parent` names the billing operation a transfer belongs to, such as the workflow run that
+starts it; Beam records the transfer's charge under that operation. `ProviderTransferCreateInput`,
+`ProviderTransferResumeInput`, `TransferCreateRequest` and `TransferPrepareInput` carry it. A
+billing parent is 1 to 256 letters, digits and `. _ : @ / + = -`; the client returns
+`BeamApiError::InvalidArgument` for any other value before sending a request.
+
+### Signed URL lifetime
+
+`expires_in` on `ProviderTransferCreateInput` and `ProviderTransferResumeInput` sets the lifetime
+of the transfer's signed URLs. Without it, the lifetime is one hour plus one second per 100 MB
+delivered (source bytes × destinations), at most seven days, as
+`provider_signing::signed_url_lifetime(delivered_bytes)` returns. The source URLs sent with
+`transfer.prepare` are signed before the sizes are known, for `expires_in` or one hour.
+
 ### Failure, recovery and resume
 
 - A recovery lease is registered before the route stream begins. A recoverable transport failure
@@ -183,8 +218,8 @@ route generation derived from the prepare key).
   `handshake_first`); `nats://` is plaintext. NATS reconnects indefinitely.
 - Auth tokens refresh 30 seconds before expiry. Each retry rebuilds the envelope with the current
   token under the same request id, and a `401 auth_token_expired` reply is retried with a fresh
-  token. Other lifecycle failures surface as `BeamApiError::Lifecycle { status, code,
-  message, body }`.
+  token. Credit, billing, key and permission refusals use the variants above; other lifecycle
+  failures surface as `BeamApiError::Lifecycle { status, code, message, body }`.
 - Route batches hold at most 1,024 routes and target 4 MiB of encoded MessagePack (the full
   envelope with a reserved token allowance); a larger single route is sent alone if it fits
   `max_payload_bytes` (8 MiB by default) and fails before publication otherwise.
@@ -219,6 +254,8 @@ The optional `on_diagnostics` callback receives bounded preparation measurements
 Optional `storage_location` (`StorageLocation` in Go) describes the physical
 storage location. It is separate from the region used to sign provider requests.
 Leave it unset when unknown; a signing region such as R2's `auto` is not a location.
+Without it, an R2 or Google Cloud Storage source or destination carries the location
+its bucket reports for itself as `bucket_location` in its plan metadata.
 
 When supported by Core, diagnostics use `sdk-performance/v2`: bounded histograms,
 preparation milestones, concurrency high-water marks, and separate provider,

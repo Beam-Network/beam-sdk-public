@@ -10,7 +10,7 @@ import { assertScopes, mintToken, verifyToken } from "./token.js";
 import type { BeamScope, BeamTokenClaims } from "./token.js";
 import { BeamTokenError } from "./token.js";
 import { BrokerError } from "./types.js";
-import type { AuthorizeFn, BeamSessionContext, BeamUpstream, CreateRoomInput, CreateTransferInput } from "./types.js";
+import type { AuthorizeFn, BeamSessionContext, BeamUpstream, CreateTransferInput } from "./types.js";
 
 export interface BeamBrokerOptions {
   /** HMAC signing secret, at least 32 characters. Never sent to the browser. */
@@ -43,8 +43,6 @@ interface RouteMatch {
 /** Routes, longest-first so `/transfers/:id/cancel` is not eaten by `/transfers/:id`. */
 const ROUTES: Array<{ name: string; method: string; pattern: RegExp }> = [
   { name: "token", method: "POST", pattern: /^\/token$/ },
-  { name: "rooms.create", method: "POST", pattern: /^\/rooms$/ },
-  { name: "rooms.get", method: "GET", pattern: /^\/rooms\/([^/]+)$/ },
   { name: "transfers.create", method: "POST", pattern: /^\/transfers$/ },
   { name: "transfers.list", method: "GET", pattern: /^\/transfers$/ },
   { name: "transfers.events", method: "GET", pattern: /^\/transfers\/([^/]+)\/events$/ },
@@ -267,27 +265,6 @@ export function createBeamBroker(options: BeamBrokerOptions): BeamBroker {
       if (route.name === "token") return await handleToken(request);
 
       switch (route.name) {
-        case "rooms.create": {
-          const claims = verify(request, ["rooms:create"]);
-          const body = await readJson(request);
-          const input: CreateRoomInput = {
-            ...(typeof body["name"] === "string" ? { name: body["name"] } : {}),
-            ...(typeof body["ttl_seconds"] === "number" ? { ttlSeconds: body["ttl_seconds"] } : {}),
-            ...(typeof body["region"] === "string" ? { region: body["region"] } : {}),
-            ...(typeof body["mode"] === "string" ? { mode: body["mode"] } : {}),
-            ...(body["metadata"] !== undefined ? { metadata: body["metadata"] as Record<string, unknown> } : {}),
-          };
-          const create = requireCapability(options.upstream.createRoom, "createRoom");
-          return json(request, await create.call(options.upstream, input, contextFrom(request, claims)), 201);
-        }
-        case "rooms.get": {
-          const claims = verify(request, ["room:read"]);
-          const get = requireCapability(options.upstream.getRoom, "getRoom");
-          return json(
-            request,
-            await get.call(options.upstream, route.params["id"] as string, contextFrom(request, claims)),
-          );
-        }
         case "transfers.create": {
           const claims = verify(request, ["transfers:create"]);
           const body = await readJson(request);

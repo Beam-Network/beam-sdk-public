@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from beam_network_sdk import (
+    BeamTimeoutError,
     BeamRouteRecoveryPendingError,
     BeamSDK,
     BeamStorageAccessError,
@@ -101,6 +102,9 @@ async def _manual_recovery_result(routes: list, manifests: list, expires_at: str
     return routes, manifests, expires_at
 
 
+FAKE_CLIENT_ID = "11111111-1111-4111-8111-111111111111"
+
+
 class FakeTransferControl:
     def __init__(self) -> None:
         self.calls: list[dict] = []
@@ -112,6 +116,10 @@ class FakeTransferControl:
         self.continued_recovery: list[str] = []
         self.fail_once_at: str | None = None
         self.status_override: dict | None = None
+        self.client_id_value = FAKE_CLIENT_ID
+
+    async def client_id(self) -> str:
+        return self.client_id_value
 
     async def request(
         self,
@@ -332,12 +340,11 @@ class BeamSDKNatsLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resume_calls, 2)
         self.assertEqual(max_active_replays, 1)
         self.assertEqual(len(set(replay_generations)), 2)
-        self.assertEqual(
-            build_connection_options(
-                nats_url="nats://127.0.0.1:4222", api_key="b1m_x", key_prefix="b1m_x"
-            )["max_reconnect_attempts"],
-            -1,
+        connection_options = build_connection_options(
+            nats_url="nats://127.0.0.1:4222", api_key="b1m_x", key_prefix="b1m_x"
         )
+        self.assertEqual(connection_options["max_reconnect_attempts"], -1)
+        self.assertEqual(connection_options["inbox_prefix"], b"_INBOX.c.b1m_x")
         control.release_recovery_lease(transfer_id)
         self.assertEqual(disposed, 1)
         await control.close()
@@ -411,6 +418,34 @@ class BeamSDKNatsLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "started_at": None,
             "completed_at": None,
         }
+
+    async def test_wait_complete_keeps_waiting_through_a_retryable_status_failure(self) -> None:
+        transfer_id = "3f0c9a52-8a8f-4d44-9d7c-4b2f7f0c1a11"
+
+        def failing_status(control, failures: list[Exception]) -> None:
+            request = control.request
+
+            async def failing(message_type, payload, *args, **kwargs):
+                if message_type == "transfer.status" and failures:
+                    raise failures.pop(0)
+                return await request(message_type, payload, *args, **kwargs)
+
+            control.request = failing
+
+        sdk, control = self.sdk_with_fake_control()
+        failing_status(control, [RuntimeError("nats: no responders available for request")] * 2)
+        status = await sdk.transfers.wait_complete(transfer_id, timeout=1.0, poll_interval=0.01, max_poll_interval=0.01)
+        self.assertEqual(status.status, "completed")
+
+        sdk, control = self.sdk_with_fake_control()
+        failing_status(control, [RuntimeError("nats: no responders available for request")] * 1000)
+        with self.assertRaises(BeamTimeoutError):
+            await sdk.transfers.wait_complete(transfer_id, timeout=0.02, poll_interval=0.01, max_poll_interval=0.01)
+
+        sdk, control = self.sdk_with_fake_control()
+        failing_status(control, [RuntimeError("forbidden")])
+        with self.assertRaisesRegex(RuntimeError, "forbidden"):
+            await sdk.transfers.wait_complete(transfer_id, timeout=1.0, poll_interval=0.01, max_poll_interval=0.01)
 
     async def test_wait_complete_raises_storage_access_error_with_verbatim_message(self) -> None:
         sdk, control = self.sdk_with_fake_control()
@@ -494,6 +529,130 @@ class BeamSDKNatsLifecycleTests(unittest.IsolatedAsyncioTestCase):
             prepares[1]["payload"]["route_generation_id"],
         )
         self.assertEqual(prepares[0]["idempotency_key"], prepares[1]["idempotency_key"])
+
+    async def test_transfer_ids_derive_from_the_client_identity_and_the_key(self) -> None:
+        # Shared vector: client 11111111-1111-4111-8111-111111111111 with key demo-key in every SDK.
+        from beam_network_sdk._client import _transfer_id_for_idempotency_key
+
+        expected = "4affd9a5-09db-5139-b7ea-6c141867cc96"
+        self.assertEqual(_transfer_id_for_idempotency_key(FAKE_CLIENT_ID, "demo-key"), expected)
+        self.assertEqual(_transfer_id_for_idempotency_key(FAKE_CLIENT_ID, " demo-key "), expected)
+        self.assertNotEqual(
+            _transfer_id_for_idempotency_key("22222222-2222-4222-8222-222222222222", "demo-key"),
+            expected,
+        )
+        self.assertNotEqual(
+            _transfer_id_for_idempotency_key(FAKE_CLIENT_ID, None),
+            _transfer_id_for_idempotency_key(FAKE_CLIENT_ID, " "),
+        )
+
+        sdk, control = self.sdk_with_fake_control()
+        sources = [SourceConfig(type="http", url="https://source.example/file.bin")]
+        destinations = [DestConfig(type="http", url="https://dest.example/file.bin")]
+        created = await sdk.transfers.create(
+            sources=sources, destinations=destinations, total_size=1024, idempotency_key="demo-key"
+        )
+        self.assertEqual(created.transfer_id, expected)
+        self.assertEqual(control.calls[0]["payload"]["transfer_id"], expected)
+        prepared = await sdk.transfers.prepare(
+            sources=[
+                PreparedHttpSource(
+                    source_id="src_0", url="https://source.example/file.bin", size=4096
+                )
+            ],
+            destinations=[
+                PreparedDestination(
+                    destination_id="dst_0",
+                    provider="http",
+                    mode="http_chunks",
+                    logical_prefix="out",
+                )
+            ],
+            idempotency_key="demo-key",
+        )
+        self.assertEqual(prepared.transfer_id, expected)
+        control.client_id_value = "22222222-2222-4222-8222-222222222222"
+        other = await sdk.transfers.create(
+            sources=sources, destinations=destinations, total_size=1024, idempotency_key="demo-key"
+        )
+        self.assertNotEqual(other.transfer_id, expected)
+
+    async def test_billing_parent_is_sent_on_create_and_prepare(self) -> None:
+        sdk, control = self.sdk_with_fake_control()
+        sources = [SourceConfig(type="http", url="https://source.example/file.bin")]
+        destinations = [DestConfig(type="http", url="https://dest.example/file.bin")]
+        prepare_input = {
+            "sources": [
+                PreparedHttpSource(
+                    source_id="src_0", url="https://source.example/file.bin", size=4096
+                )
+            ],
+            "destinations": [
+                PreparedDestination(
+                    destination_id="dst_0",
+                    provider="http",
+                    mode="http_chunks",
+                    logical_prefix="out",
+                )
+            ],
+        }
+        parent = "workflow.run:org_1/run-42@a+b=c"
+        await sdk.transfers.create(
+            sources=sources, destinations=destinations, total_size=1024, billing_parent=parent
+        )
+        await sdk.transfers.prepare(**prepare_input, billing_parent=parent)
+        await sdk.transfers.create(sources=sources, destinations=destinations, total_size=1024)
+        await sdk.transfers.prepare(**prepare_input)
+        self.assertEqual(
+            [
+                (call["message_type"], call["payload"].get("billing_parent"))
+                for call in control.calls
+            ],
+            [
+                ("transfer.create", parent),
+                ("transfer.prepare", parent),
+                ("transfer.create", None),
+                ("transfer.prepare", None),
+            ],
+        )
+        self.assertNotIn("billing_parent", control.calls[2]["payload"])
+        self.assertNotIn("billing_parent", control.calls[3]["payload"])
+
+        await sdk.transfers.create(
+            sources=sources, destinations=destinations, total_size=1024, billing_parent="a" * 256
+        )
+        source = R2ProviderSource(
+            bucket="source-bucket",
+            key="source.bin",
+            endpoint_url="https://r2.example",
+            access_key_id="access",
+            secret_access_key="secret",
+        )
+        destination = R2ProviderDestination(
+            bucket="dest-bucket",
+            key="dest.bin",
+            endpoint_url="https://r2.example",
+            access_key_id="access",
+            secret_access_key="secret",
+        )
+        for invalid in ["", "a" * 257, "workflow run", "run#1", "r\u00e9sum\u00e9", 42]:
+            before = len(control.calls)
+            with self.assertRaisesRegex(ValueError, "billing_parent must be 1 to 256"):
+                await sdk.transfers.create(
+                    sources=sources,
+                    destinations=destinations,
+                    total_size=1024,
+                    billing_parent=invalid,  # type: ignore[arg-type]
+                )
+            with self.assertRaisesRegex(ValueError, "billing_parent must be 1 to 256"):
+                await sdk.transfers.prepare(**prepare_input, billing_parent=invalid)  # type: ignore[arg-type]
+            with self.assertRaisesRegex(ValueError, "billing_parent must be 1 to 256"):
+                await sdk.transfers.create_transfer(
+                    sources=[source],
+                    destinations=[destination],
+                    billing_parent=invalid,  # type: ignore[arg-type]
+                )
+            self.assertEqual(len(control.calls), before)
 
     async def test_plan_prepare_and_attach_signed_urls_use_chunked_nats_control(self) -> None:
         sdk, control = self.sdk_with_fake_control()
@@ -756,6 +915,7 @@ class BeamSDKNatsLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 sources=[source],
                 destinations=[destination],
                 transfer_id=transfer_id,
+                billing_parent="workflow.run:run_1",
             )
             recovery_signer = control.recovery_signers[transfer_id]
             self.assertTrue(callable(recovery_signer))
@@ -798,6 +958,7 @@ class BeamSDKNatsLifecycleTests(unittest.IsolatedAsyncioTestCase):
             call for call in control.calls if call["message_type"] == "transfer.prepare"
         )
         self.assertEqual(prepare_call["payload"]["transfer_id"], transfer_id)
+        self.assertEqual(prepare_call["payload"]["billing_parent"], "workflow.run:run_1")
         self.assertEqual(prepare_call["transfer_id"], transfer_id)
         stream_begin_call = next(
             call for call in control.calls if call["message_type"] == "transfer.route_stream.begin"

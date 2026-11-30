@@ -129,7 +129,8 @@ distributes by default. `prepare_provider_transfer` keeps its `distribute=False`
 
 S3 and R2 sources record the object's `etag`, `version_id`, `last_modified` and
 `content_length` from the HEAD request. Integrity audits use them to pin source reads
-with `If-Match`/`VersionId`.
+with `If-Match`/`VersionId`. A Box source records its file version as `version_id`,
+and every read resolves a download URL for that version.
 
 ### S3-compatible storage
 
@@ -227,6 +228,42 @@ Messages carry only error types and HTTP statuses, never signed URLs. The recove
 is released only after cleanup finishes, because cleanup still needs the retained
 credentials.
 
+### Credit and key errors
+
+A refused lifecycle request raises `BeamAPIError` (`status_code`, `detail`, `body`).
+Credit, billing, key and permission refusals raise these subclasses, each with `code`:
+
+- `InsufficientCreditsError` (402, `insufficient_credits`): `credits_required` and
+  `credits_available` (floats, or `None` when unknown) and `reason` (`pool_exhausted`,
+  `key_cap_exhausted`, `key_budget_blocked`, or `None`).
+- `BillingAccountNotLinkedError` (402, `billing_account_not_linked`): the API key has no
+  billing account.
+- `ApiKeyInvalidError` (401 or 403, `api_key_invalid`): the API key is unknown, expired,
+  revoked or disabled.
+- `PermissionRequiredError` (403, `permission_required`): `permission` names the
+  permission the key needs.
+
+Advisories attached to lifecycle replies, such as `credits_low` when the credit balance is
+at or below the low threshold, are logged at `WARNING` on the `beam_network_sdk.warnings`
+logger as `<code>: <message>`, once per distinct message.
+
+### Billing parent
+
+`billing_parent` names the billing operation a transfer belongs to, such as the workflow
+run that starts it; Beam records the transfer's charge under that operation.
+`create_transfer`, `prepare_provider_transfer`, `resume_provider_transfer`, `create`,
+`create_and_distribute` and `prepare` accept it. A billing parent is 1 to 256 letters,
+digits and `. _ : @ / + = -`; the SDK raises `ValueError` for any other value before
+sending a request.
+
+### Signed URL lifetime
+
+`create_transfer`, `prepare_provider_transfer` and `resume_provider_transfer` sign
+transfer URLs for `expires_in` seconds. Without `expires_in`, the lifetime is one hour plus
+one second per 100 MB delivered (source bytes × destinations), at most seven days, as
+`signed_url_lifetime_seconds(delivered_bytes)` returns. The source URLs sent with
+`transfer.prepare` are signed before the sizes are known, for `expires_in` or one hour.
+
 ### Hybrid helpers
 
 These are provider metadata operations. None of them reads or proxies object bytes:
@@ -238,7 +275,10 @@ These are provider metadata operations. None of them reads or proxies object byt
 - `inspect_destination_object(...)`.
 - `prepare_provider_source_for_plan(...)`, which returns a `PlanningHttpSource` without
   a signed URL.
-- `sign_source_read_range(..., if_match=..., version_id=...)`.
+- `sign_source_read_range(..., if_match=..., version_id=...)`, and
+  `sign_source_object(..., if_match=..., version_id=...)` for one GET of the whole source
+  with no `Range`. A Box source takes only `version_id`, the file version recorded at
+  prepare.
 
 Each accepts `cancellation=BeamCancellationToken`. The token is checked before every
 provider call, but an S3 request that is already in flight cannot be interrupted.
@@ -311,9 +351,149 @@ Constraints, all of them the Hub's rather than Beam's — see
   — without it the parts are uploaded but no commit is made and the file does not
   appear in the repo.
 
+## Box
+
+`BoxProviderSource` transfers a file out of Box, and `BoxProviderDestination` writes into
+a Box folder. [`BOX_PROVIDER.md`](../../BOX_PROVIDER.md) describes both protocols.
+
+### Box as a source
+
+The access token stays in this process: the SDK looks the file up, asks Box for its
+content with redirects off, and hands BeamCore only the pre-authorised download URL
+Box redirects to. Workers get that URL and a `Range` header, never the token.
+
+```python
+import asyncio
+
+from beam_network_sdk import BeamSDK, BoxProviderSource, box_folder_sources
+from beam_network_sdk.models import R2ProviderDestination
+
+
+async def main() -> None:
+    # Every file under a folder ("0" is the root folder). For one file, pass
+    # [BoxProviderSource(file_id="1234567890", token=token)] instead. The listing makes
+    # blocking HTTP calls, so it runs in a thread.
+    sources = await asyncio.to_thread(
+        box_folder_sources, folder_id="9876543210", token="box-access-token"
+    )
+    async with BeamSDK(api_key="b1m_your_key", environment="dev") as beam:
+        transfer = await beam.transfers.prepare_provider_transfer(
+            sources=sources,
+            destinations=[
+                R2ProviderDestination(
+                    bucket="archive",
+                    key="box-export/",
+                    account_id="cloudflare-account-id",
+                    access_key_id="...",
+                    secret_access_key="...",
+                )
+            ],
+            distribute=True,
+        )
+        await beam.transfers.wait_complete(transfer.transfer_id)
+
+
+asyncio.run(main())
+```
+
+- **Each file is read at one version.** Preparing a source records Box's current file
+  version as `version_id` in the source metadata, with `file_id`, `sha1`, `name` and
+  Box's item etag as `box_etag`. Every download URL the transfer resolves, re-signed
+  routes and integrity audit reads included, asks Box for that version.
+- **One Box call per file every few minutes, not one per chunk.** Every chunk reads the
+  same download link with its own `Range`. The SDK resolves a link once, shares it across
+  chunks and concurrent signers, and resolves a fresh one only when less than 11 minutes
+  (`box.BOX_DOWNLOAD_URL_MIN_REUSE_SECONDS`) remain. Links are cached in memory by file version
+  and a SHA-256 of the token, never the token itself, up to 1,024 of them.
+- **Download links last about 15 minutes.** Routes claim 14 minutes, so BeamCore asks
+  the SDK to re-sign them during a longer transfer, and a re-sign resolves a fresh link
+  for the same version.
+- **The SDK never refreshes the token.** It resolves every download link, so it must
+  stay valid for as long as the transfer needs routes. A rejected token raises
+  `BoxAPIError` with `status_code` 401 and the message "Box access token expired or
+  invalid".
+- **Folders.** `box_folder_sources` recurses into subfolders, follows Box's marker
+  paging, and sets each source's `path` to the file's path inside the folder, so a
+  destination key ending in `/` receives the folder's layout. Zero-byte files are
+  skipped. A single file is named after its Box name unless you set `path`.
+- **Retries.** A 429, and a 202 for a file Box is still processing, is retried after
+  `Retry-After`, up to 5 attempts. Any other failure raises `BoxAPIError` naming the
+  status and Box's error code.
+- **File size.** Box's free plan caps files at 250 MB; larger files need a paid plan.
+
+### Box as a destination
+
+A `BoxProviderDestination` writes each source as one file in a Box folder, through Box
+upload sessions. Workers upload parts straight into the session with file-scoped upload
+tokens the SDK mints; BeamCore verifies and commits the session with a separate control
+token. The user's token stays in this process: `token_provider` (sync or async) returns it
+for every Box call that needs it, and the SDK never sends it to BeamCore.
+
+```python
+import asyncio
+
+from beam_network_sdk import BeamSDK, BoxProviderDestination, BoxProviderSource
+
+
+async def main() -> None:
+    async with BeamSDK(api_key="b1m_your_key", environment="dev") as beam:
+        transfer = await beam.transfers.create_transfer(
+            sources=[BoxProviderSource(file_id="1234567890", token="box-access-token")],
+            destinations=[
+                BoxProviderDestination(
+                    folder_id="9876543210",
+                    token_provider=box_oauth.current_access_token,
+                    # Or revoke_token=..., to revoke minted tokens yourself.
+                    client_id="box-client-id",
+                    client_secret="box-client-secret",
+                )
+            ],
+        )
+        # Keep the SDK open until the transfer is terminal: BeamCore asks it to renew,
+        # revoke, finalize and abandon the Box session.
+        await beam.transfers.wait_complete(transfer.transfer_id)
+
+
+asyncio.run(main())
+```
+
+- **Placement.** A file of the same name in the folder receives a new version; otherwise
+  the SDK creates an empty placeholder, which it deletes again if the transfer fails.
+  `file_name` names the file for a single source; without it each file is named after its
+  source.
+- **Sizes.** A source of 20 MiB or more is uploaded through a new-version upload session in
+  parts of the size Box chooses (8, 16 or 32 MiB); a smaller one is one chunk written with
+  a single form upload; an empty one is written by the SDK directly. A transfer cannot mix
+  the first two kinds, or session sources Box gives different part sizes: split them into
+  separate transfers (`BoxDestinationError` with `code` `box_mixed_upload_kinds` or
+  `box_part_size_mismatch`).
+- **Trusted digest.** Box requires the whole-file SHA-1 to commit a session. The SDK reads
+  it from a Box source's version or from an S3 or R2 object's full-object SHA-1 checksum.
+  Without one, BeamCore's source digest pass reads the source and supplies it. The pass
+  reads only a directly readable HTTPS source: S3 and R2 presigned URLs qualify; Hugging
+  Face and Box downloads, which redirect, and plain-HTTP URLs do not. A session source
+  without a trusted SHA-1 that BeamCore cannot digest is refused before anything is written
+  (`box_trusted_digest_required`). The pass never reads with the prepared source URL: BeamCore
+  asks the client to sign one GET of the whole source for it (`sign_source`), valid for
+  `expires_in` and pinned to the ETag and version recorded at prepare, when the pass starts
+  and again when that URL is about to expire.
+- **Alone.** A Box destination is its transfer's only destination, and
+  `resume_provider_transfer` cannot take it over.
+- **Tokens.** `worker_credentials` (1 to 16, default 1) tokens per session go to the
+  workers, one control token to BeamCore. Each is revoked when BeamCore finalizes or
+  abandons the file, and any still live is revoked when the transfer is terminal or the
+  SDK closes. Closing the SDK while a Box transfer runs abandons it.
+- **Limitation.** A Box token cannot be restricted to a byte range: any worker token can
+  write any range of the session. Box keeps the first write of a range and lists session
+  parts with `sha1: null`, so BeamCore verifies each listed part by the part ID Box returned
+  to its accepted worker, pins those part IDs and the whole-file `Digest` at commit, and
+  aborts the session right after the commit to seal it. After the commit the SDK checks,
+  with the user's token, that the file's current version and every version added since the
+  plan hold the committed content.
+
 ## Route Streaming And Payload Size
 
-Provider transfers use `transfer-client-control/v7`. Every reply carries Runtime and transport epochs; prepare and every route-stream message carry a UUID route generation. S3 and R2 retain direct multipart UploadPart/ListParts/HEAD handling. Hippius and Hugging Face destinations take a plain PUT per chunk instead, so they carry no multipart group manifest.
+Provider transfers use `transfer-client-control/v7`. Every reply carries Runtime and transport epochs; prepare and every route-stream message carry a UUID route generation. S3 and R2 retain direct multipart UploadPart/ListParts/HEAD handling. Hippius and Hugging Face destinations take a plain PUT per chunk instead, so they carry no multipart group manifest. A Box destination sends one `box_session` manifest group per source in its first route stream, and its routes name that group and carry no credential; a route replay sends the routes alone, and BeamCore recovers each group with `describe_group`.
 
 The SDK signs up to 64 routes concurrently by default and emits 1,024-route logical batches. A batch is split to target `min(max_payload_bytes, 4 MiB)` of encoded MessagePack, with room reserved for the auth token. A single route above that target but within `max_payload_bytes` (8 MiB by default) is sent alone. A route above `max_payload_bytes` fails before publication, with both sizes in the error. The stream ID derives from the transfer, selected flow, and immutable plan identity, and each ordered batch ID includes its route-coordinate checksum. Manual multi-destination attachment requires `delivery_index` on every route. Lifecycle mutations retry transient failures up to three times with the same request identity. Completion waits subscribe to the API-key-owned, at-most-once terminal signal before the first status read and reconcile every signal through authoritative status; subscription failure degrades to the same jittered 15-to-30-second status fallback. `async with BeamSDK(...)` closes signing workers, terminal waiters, and NATS resources; callers not using the context manager must call `await beam.close()`.
 
@@ -344,7 +524,7 @@ submission fails, the status call still succeeds:
 The Python SDK follows the TypeScript SDK's wire behavior. The differences are in API
 shape and in Python-only features:
 
-- Names are snake_case, and identities are pydantic models (`ProviderMultipartGroupIdentity`) rather than camelCase objects.
+- Names are snake_case, and identities are pydantic models (`ProviderMultipartGroupIdentity`) rather than camelCase objects. A Box destination is a `BoxProviderDestination` (TypeScript `BoxDestinationConfig`), and its `token_provider` and `revoke_token` may be sync or async.
 - `prepare_provider_transfer` defaults to `distribute=False` for compatibility. `create_transfer` and `resume_provider_transfer` default to `True`, as in TypeScript.
 - `BeamCancellationToken` replaces `AbortSignal`. Provider calls run in worker threads, so cancellation is checked between calls rather than interrupting one in flight.
 - Cancelling the calling asyncio task keeps the recovery lease running, like `throw_if_cancelled`.
@@ -373,7 +553,119 @@ beam-send s3-transfer s3://source-bucket/file.bin s3://dest-bucket/file.bin \
     --aws-region us-east-1
 ```
 
+A credit, billing, key or permission refusal prints the code, with the required and
+available credits for `insufficient_credits`, and exits with status 1:
+
+```text
+Error: insufficient_credits: needs 3.5 credits, 1.25 available
+```
+
+Warnings such as `credits_low` are logged to stderr.
+
 Only `beam-send` is packaged.
+
+## Media
+
+`pip install "beam-network-sdk[media]"` adds `beam_network_sdk.media`
+(https://docs.b1m.ai/docs/media): `MediaTokenSigner` and `verify_token` (beam-media-token/v1),
+`verify_media_webhook`, beam-sframe-v1 (`SFrameSender`, `SFrameReceiver`), customer key documents
+(`MediaKeyIssuer`, `CustomerKeyProvider`), the directory `join`, node ICE servers and QoE beacons.
+They are checked against the media contract vectors vendored in `tests/vectors/media`
+(`python -m pytest tests/test_media_vectors.py`).
+
+`pip install "beam-network-sdk[media-rtc]"` (Python 3.11+) adds server-side participants on
+aiortc (pinned to 1.16, the release the SFrame hooks were checked against). Licence note: aiortc depends on PyAV,
+whose binary wheels bundle an FFmpeg built with GPL libraries (libx264, libx265), so installing
+this extra from wheels brings GPL code into your environment. To avoid it, build PyAV from source
+against an LGPL FFmpeg with libopus and libvpx only, as
+`examples/server-voice-agent/action/Containerfile` does.
+
+```python
+from beam_network_sdk.media.participant import AudioOptions, Participant, ParticipantConfig, SubscriptionFilter
+
+participant = await Participant.connect(ParticipantConfig(directory_url=directory_url, token=bot_token))
+participant.on("audio_frame", lambda frame: feed(frame.info.identity, frame.pcm, frame.sample_rate))
+participant.subscribe_identity("user-42", SubscriptionFilter(kinds=("audio",)))
+voice = (await participant.publish(audio=AudioOptions())).audio
+await voice.write_pcm(pcm, sample_rate=24000)
+```
+
+Frames arrive as PCM (s16le), I420 or encoded (`encoded_frame`), per participant; participant,
+track and speaker events are emitted; e2ee sessions use the customer key provider. Every
+encryptor gets its own track number, so no two share a KID. aiortc has no ICE restart: after a
+failure the participant joins again (skipping the failed node for a minute); a failed publication
+is published again on its own, through a join that skips its failed node, and emits
+`publication_failed` (closed) when that does not succeed. `MediaKeyIssuer` needs a shared, durable `counters` store
+(`unsafe_in_memory=True` allows the in-process one); after the store is lost, move every session
+to a new epoch.
+
+### Bot kit
+
+`pip install "beam-network-sdk[media-bot]"` (adds numpy) gives `beam_network_sdk.media.bot`: the
+bricks any bot is assembled from, with the same names as the Go kit (`sdks/go/media/bot`):
+
+| Brick | What it gives |
+| --- | --- |
+| `runtime` | settings and secrets (environment or Beam action request), token source (static, token URL, or the project key minting `kind: "bot"`), key provider, `Bot` lifecycle (ready, leave when alone counting listeners, max duration, graceful SIGTERM), `GET /healthz`, JSON logs, `run(main)` (Beam action adapter) |
+| `audio_in` | `AudioIn`: per-speaker PCM with participant info, `listen` = everyone or identities, slot sizing, resampling, local mix |
+| `segmentation` | `Segmenter`: utterances `{identity, start_ms, end_ms, pcm}`, speaker timeline, `SpeechStarted` and `PartialSpeech`; `Listener` glue |
+| `audio_out` | `AudioOutput` with profiles `voice` and `music`, `Mixer` (per-source volume, ducking, barge-in `cancel`, soft limiter), `Player` queue with volume, `speaking()` |
+| `sources` | `MediaSource`: file, HTTP(S), HLS, RTMP decoded through FFmpeg (PyAV), seek, pause; `LocationPolicy` (what remote commands may open) |
+| `ai` | streaming OpenAI-compatible speech to text, chat (with tools, `chat_with_tools`) and text to speech; chat defaults to the Beam Inference API (`BEAM_INFERENCE_URL`); faster-whisper with extra `media-bot-whisper` |
+| `turns` | `AnswerPolicy` (`always`, `name`, `addressed`), `TurnTaker` (one answer at a time, barge-in), `limit_answer` |
+| `text_out` | `Transcript`, `Captions`, `summarize`, `Delivery` (signed `bot.*` events with retries) |
+| `control` | signed command endpoint (`ControlServer`) and polling (`CommandPoller`), `CommandRouter`, `register_player`/`register_say`/`register_leave`, `Moderator` (mute, kick with an `admin` token) |
+| `capture` | `RollingBuffer`/`Capture` (last N seconds per track and mixed), WAV, Ogg/Opus and IVF writers, `upload` to a PUT URL, `recording_data` |
+| `consent` | `Activities` (`set_activities` on start and stop, fail closed with `consent_refused`), `bot_token_source` (`kind: "bot"`) |
+
+```python
+from beam_network_sdk.media.bot import MUSIC, AudioOutput, Bot, CommandRouter, MediaSource, Player, run
+from beam_network_sdk.media.bot.control import register_player
+from beam_network_sdk.media.bot.sources import LocationPolicy
+
+async def main(settings):
+    async with Bot(settings, receive_audio=False, tracks=["music"]) as bot:
+        out = await AudioOutput.open(bot.participant, MUSIC)
+        player = Player()
+        out.mixer.add(player, name="music", kind="music")
+        player.enqueue(MediaSource("https://example.com/song.mp3"))
+        router = CommandRouter()
+        register_player(router, player, policy=LocationPolicy.from_settings(bot.settings))
+        await bot.serve_commands(router)  # BEAM_BOT_CONTROL_ADDR and/or BEAM_BOT_CONTROL_POLL_URL
+        return {}, {"stopped": await bot.wait()}
+
+run(main)
+```
+
+- **Music output.** The `music` profile is stereo, Opus `audio` application at 96–128 kbit/s
+  (default 128), no DTX, track source `music`. aiortc's built-in Opus encoder cannot be
+  configured (stereo, `voip`, 96 kbit/s), so `AudioOutput` encodes every 20 ms frame itself with
+  libopus through PyAV and publishes the packets on the participant's pre-encoded path
+  (`write_opus`); e2ee SFrame protection applies there too. The `voice` profile (mono, `voip`,
+  32 kbit/s) takes the same path.
+- **Receive slots.** A bot listening to everyone asks 32 audio slots, the SFU's cap per
+  connection (any participant kind); with more than 32 audio
+  publishers a bot needs the mixed program, which is not available yet.
+- **Commands.** Your backend signs commands like Media API webhooks with
+  `BEAM_BOT_CONTROL_SECRET` (`whsec_…`): `POST /commands` with
+  `{"id": "<webhook-id>", "command": "skip", "args": {}}`, or, for a bot behind NAT, the bot
+  polls `BEAM_BOT_CONTROL_POLL_URL` (signed both ways). `control.sign_command` builds a request.
+  Remote `play` commands open public http(s), HLS and rtmp(s) URLs only (host rules
+  `BEAM_BOT_SOURCE_*`), files only below `BEAM_MUSIC_DIR`.
+- **Consent.** `Activities` sends `set_activities` (`recording`, `transcribing`, `translating`,
+  `assisting`) when an activity starts or stops and again after a reconnect; apps show it as a
+  badge. Only `kind: "bot"` tokens may set `recording`/`transcribing`; when the SFU refuses
+  them the bot leaves with reason `consent_refused` unless it opts in (`allow_forbidden`).
+
+Settings (`runtime.SETTINGS`, `runtime.SECRETS`) are environment variables, or the same names
+in camelCase in a Beam action's `config`; secrets come from the environment or the action
+request's `secrets`, never from config. The command and polling protocol, the delivery events,
+the health endpoint, the leave reasons and the settings are shared with the Go kit and listed
+in [`docs/media-bots.md`](../../docs/media-bots.md).
+
+Same licence note as `media-rtc` (PyAV wheels bundle GPL FFmpeg libraries). Examples on the kit:
+`examples/server-voice-agent`, `examples/server-transcription`,
+`examples/server-live-translation`, `examples/server-music-bot`.
 
 ## Multi-Language Repository
 
@@ -388,6 +680,8 @@ The optional `on_diagnostics` callback receives bounded preparation measurements
 Optional `storage_location` (`StorageLocation` in Go) describes the physical
 storage location. It is separate from the region used to sign provider requests.
 Leave it unset when unknown; a signing region such as R2's `auto` is not a location.
+Without it, an R2 or Google Cloud Storage source or destination carries the location
+its bucket reports for itself as `bucket_location` in its plan metadata.
 
 When supported by Core, diagnostics use `sdk-performance/v2`: bounded histograms,
 preparation milestones, concurrency high-water marks, and separate provider,

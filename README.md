@@ -11,7 +11,7 @@ BEAM is a decentralized transfer network. This repository is a multi-language SD
 | CLI | `packages/cli` | npm: `@beam-network/cli` | `beam-send` binary |
 | Go | `sdks/go` | Go module: `github.com/Beam-Network/beam-sdk-public/sdks/go` | Transfer SDK |
 | Rust | `sdks/rust` | crates.io: `beam-network-sdk` | Transfer SDK |
-| Browser | `packages/web-sdk` | npm: `@beam-network/web-sdk` | Rooms, broadcast, transfers |
+| Browser | `packages/web-sdk` | npm: `@beam-network/web-sdk` | Calls, stages, broadcasts (E2EE), transfers |
 | Token broker | `packages/web-sdk-server` | npm: `@beam-network/web-sdk-server` | Server-side token minting |
 | Zapier | `packages/zapier` | Zapier platform (not npm) | Beam in Zapier's app directory |
 | Chainlink CRE and EVM relay | `packages/cre` | CRE project and Bun services (not npm) | Beam transfers started from smart contracts, with transfer, Room delivery and job receipts onchain |
@@ -26,7 +26,8 @@ them, minting short-lived scoped tokens from a backend. See `docs/web-sdk/`.
 ## What You Can Do
 
 - Create transfers from provider-agnostic HTTP or object-storage definitions.
-- Prepare provider-aware transfers while keeping S3, R2, Hippius, or Hugging Face credentials local to the SDK.
+- Prepare provider-aware transfers while keeping S3, R2, Hippius, Hugging Face, or Box credentials local to the SDK.
+- Write into Box folders through Box upload sessions; see [`BOX_PROVIDER.md`](BOX_PROVIDER.md).
 - Attach signed destination routes, distribute transfers, cancel transfers, and wait on owned terminal signals with authoritative status reconciliation.
 - Use `beam-send` for transfer-oriented CLI workflows.
 
@@ -133,7 +134,7 @@ npx -p @beam-network/cli beam-send --help
 - `packages/cli/` contains the npm CLI package exposing `beam-send`.
 - `sdks/go/` contains the Go module scaffold and Go client.
 - `sdks/rust/` contains the Rust crate scaffold and Rust client.
-- `packages/web-sdk/` contains the browser SDK (rooms, broadcast, transfers).
+- `packages/web-sdk/` contains the browser SDK (calls, stages, broadcast player, transfers).
 - `packages/web-sdk-server/` contains the Node token broker for the browser SDK.
 - `packages/zapier/` contains the Beam integration for the Zapier platform. It is
   deliberately not an npm workspace member: Zapier bundles the app's own
@@ -146,7 +147,9 @@ npx -p @beam-network/cli beam-send --help
   bridge for attestations inside a Room; and an example compute agent. Like Zapier it is
   not an npm workspace member; each workflow and service has its own `package.json` and
   lockfile.
-- `examples/rooms-and-broadcast/` is a runnable browser-SDK example.
+- `examples/browser-media/` runs the browser SDK's calls, stages and broadcasts against
+  a Beam environment with a small token and key backend; `examples/transfers/` is a
+  runnable transfers example.
 - `specs/` contains shared API contracts used across language packages.
 - `docs/web-sdk/` documents the browser SDK's architecture, authentication, and capabilities.
 

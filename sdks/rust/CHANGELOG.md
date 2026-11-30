@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0
+
+### Added
+
+- R2 and GCS sources and destinations carry the location their bucket reports for
+  itself, as `bucket_location` in the transfer plan, when no `storage_location` is
+  declared. The client asks each bucket once, within three seconds; a bucket that does
+  not answer goes without it.
+- `signed_url_lifetime`: without `expires_in`, a transfer's signed URLs last one hour
+  plus the delivered bytes (source bytes × destinations) at 100 MB/s, at most seven days.
+
+### Changed
+
+- Waiting on a transfer keeps going through retryable status failures.
+- A route batch is checked whole before it is split by payload size.
+
+## 0.8.0
+
+### Added
+
+- `BeamApiError::InsufficientCredits`, `BillingAccountNotLinked`, `ApiKeyInvalid` and
+  `PermissionRequired` for credit, billing, key and permission refusals.
+- `BeamClient::on_warning` for lifecycle reply warnings such as `credits_low`.
+- `billing_parent` on `TransferCreateRequest`, `TransferPrepareInput`,
+  `ProviderTransferCreateInput` and `ProviderTransferResumeInput`.
+
+## 0.7.5
+
+- BeamCore NATS connections use the inbox prefix `_INBOX.c.<key prefix>`, required once BeamCore scopes reply inboxes.
+- Transfer ids derived from an idempotency key are scoped to the authenticated client.
+
 ## 0.7.4
 
 - Worker source reads are pinned to the source object version captured at prepare.

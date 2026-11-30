@@ -1,7 +1,7 @@
 {
   "name": "@beam-network/web-sdk",
-  "version": "0.1.0",
-  "description": "Browser SDK for Beam Network: rooms, live media, broadcast, and data transfers.",
+  "version": "0.2.0",
+  "description": "Browser SDK for Beam Network: calls, stages and broadcasts on the Beam CDN (E2EE with SFrame), and data transfers.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -19,24 +19,24 @@
         "default": "./dist/index.cjs"
       }
     },
-    "./rooms": {
+    "./media": {
       "import": {
-        "types": "./dist/rooms/index.d.ts",
-        "default": "./dist/rooms/index.js"
+        "types": "./dist/media/index.d.ts",
+        "default": "./dist/media/index.js"
       },
       "require": {
-        "types": "./dist/rooms/index.d.cts",
-        "default": "./dist/rooms/index.cjs"
+        "types": "./dist/media/index.d.cts",
+        "default": "./dist/media/index.cjs"
       }
     },
-    "./broadcast": {
+    "./player": {
       "import": {
-        "types": "./dist/broadcast/index.d.ts",
-        "default": "./dist/broadcast/index.js"
+        "types": "./dist/player/index.d.ts",
+        "default": "./dist/player/index.js"
       },
       "require": {
-        "types": "./dist/broadcast/index.d.cts",
-        "default": "./dist/broadcast/index.cjs"
+        "types": "./dist/player/index.d.cts",
+        "default": "./dist/player/index.cjs"
       }
     },
     "./transfers": {
@@ -49,7 +49,6 @@
         "default": "./dist/transfers/index.cjs"
       }
     },
-    "./package.json": "./package.json",
     "./web-agent": {
       "import": {
         "types": "./dist/web-agent/index.d.ts",
@@ -59,15 +58,17 @@
         "types": "./dist/web-agent/index.d.cts",
         "default": "./dist/web-agent/index.cjs"
       }
-    }
+    },
+    "./media/sframe-worker.js": "./dist/media/sframe-worker.js",
+    "./package.json": "./package.json"
   },
   "typesVersions": {
     "*": {
-      "rooms": [
-        "./dist/rooms/index.d.ts"
+      "media": [
+        "./dist/media/index.d.ts"
       ],
-      "broadcast": [
-        "./dist/broadcast/index.d.ts"
+      "player": [
+        "./dist/player/index.d.ts"
       ],
       "transfers": [
         "./dist/transfers/index.d.ts"
@@ -80,23 +81,30 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "npm run check:vectors && vitest run",
     "test:watch": "vitest",
-    "package:check": "publint && attw --pack . --profile node16"
+    "package:check": "publint && attw --pack . --profile node16 --exclude-entrypoints ./media/sframe-worker.js",
+    "check:vectors": "node --import tsx src/media/contracts/cli/check-vectors.ts test/vectors/media",
+    "prepublishOnly": "npm run typecheck && npm run check:vectors && npm run build && npm run package:check"
   },
   "keywords": [
     "beam",
     "beam-network",
     "webrtc",
-    "rooms",
-    "broadcast",
-    "transfer",
+    "whip",
+    "whep",
+    "sframe",
+    "e2ee",
+    "video-call",
+    "livestream",
+    "hls",
     "sdk",
     "browser"
   ],
@@ -112,12 +120,26 @@
   "publishConfig": {
     "access": "public"
   },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "hls.js": "^1.6.0"
+  },
+  "peerDependenciesMeta": {
+    "hls.js": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.2",
     "happy-dom": "^15.11.7",
+    "hls.js": "^1.7.4",
     "publint": "^0.3.2",
     "tsup": "^8.3.5",
+    "tsx": "^4.23.15",
     "typescript": "^5.7.3",
-    "vitest": "^2.1.8"
+    "vitest": "^2.1.8",
+    "zod": "^3.25.76"
   }
 }

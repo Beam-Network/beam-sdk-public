@@ -21,6 +21,8 @@ use uuid::Uuid;
 /// Attempts per control call, matching the TypeScript SDK's S3 client (`maxAttempts: 5`).
 const MAX_ATTEMPTS: u32 = 5;
 
+pub(crate) const BUCKET_LOCATION_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Resolved connection settings for any S3 API-compatible config.
 #[derive(Clone)]
 pub(crate) struct S3Settings {
@@ -351,6 +353,61 @@ impl S3Settings {
         self.presign_at(operation, object_key, expires_in, SystemTime::now())
     }
 
+    pub(crate) fn bucket_location_endpoint(&self) -> Option<String> {
+        if self.storage_location.as_deref().is_some_and(has_text) {
+            return None;
+        }
+        let endpoint = self.endpoint().ok()??;
+        let url = reqwest::Url::parse(&endpoint).ok()?;
+        let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        (host.ends_with(".r2.cloudflarestorage.com")
+            || host == "storage.googleapis.com"
+            || host.ends_with(".storage.googleapis.com"))
+        .then_some(endpoint)
+    }
+
+    pub(crate) async fn bucket_location(&self, http: &HttpClient) -> Option<String> {
+        let mut request = self.request(&S3Operation::GetBucketLocation, "").ok()?;
+        let path = request.path.trim_end_matches('/');
+        request.path = if path.is_empty() {
+            "/".to_string()
+        } else {
+            path.to_string()
+        };
+        let (region, time) = self.scope(SystemTime::now());
+        let (url, headers) = sigv4::sign_headers(
+            &request,
+            &self.credentials,
+            &Scope {
+                region: &region,
+                service: "s3",
+                time,
+            },
+            EMPTY_PAYLOAD_SHA256,
+        );
+        let mut builder = http.get(url).timeout(BUCKET_LOCATION_TIMEOUT);
+        for (header, value) in headers {
+            if header != "host" {
+                builder = builder.header(header, value);
+            }
+        }
+        let body = tokio::time::timeout(BUCKET_LOCATION_TIMEOUT, async move {
+            let response = builder.send().await.ok()?;
+            let success = response.status().is_success();
+            let body = response.text().await.ok()?;
+            success.then_some(body)
+        })
+        .await
+        .ok()??;
+        let value = xml_text(&body, "LocationConstraint")?.trim().to_string();
+        (!value.is_empty()
+            && value.len() <= 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
+        .then_some(value)
+    }
+
     /// Perform a control call with retries for throttling, 5xx and transport failures.
     pub(crate) async fn send(
         &self,
@@ -495,6 +552,7 @@ pub(crate) enum S3Operation<'a> {
         copy_source_if_match: Option<&'a str>,
     },
     DeleteObject,
+    GetBucketLocation,
     /// Bucket-level listing; sign it with an empty object key.
     ListObjectsV2 {
         prefix: &'a str,
@@ -518,6 +576,7 @@ impl S3Operation<'_> {
             S3Operation::ListParts { .. } => "ListParts",
             S3Operation::UploadPartCopy { .. } => "UploadPartCopy",
             S3Operation::DeleteObject => "DeleteObject",
+            S3Operation::GetBucketLocation => "GetBucketLocation",
             S3Operation::ListObjectsV2 { .. } => "ListObjectsV2",
         }
     }
@@ -634,6 +693,7 @@ impl S3Operation<'_> {
                 )
             }
             S3Operation::DeleteObject => ("DELETE", vec![x_id("DeleteObject")], Vec::new()),
+            S3Operation::GetBucketLocation => ("GET", vec![pair("location", "")], Vec::new()),
             S3Operation::ListObjectsV2 {
                 prefix,
                 continuation_token,

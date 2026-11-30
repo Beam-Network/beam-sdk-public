@@ -45,6 +45,7 @@ fn rust_sdk_transfer_create_request_carries_no_chunk_size() {
         callbacks: None,
         progressive_mode: false,
         signed_url_flow: None,
+        billing_parent: None,
     };
 
     let payload = serde_json::to_value(request).expect("serialize transfer create request");

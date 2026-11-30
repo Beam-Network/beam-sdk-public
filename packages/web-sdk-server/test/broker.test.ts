@@ -21,7 +21,7 @@ function makeBroker(
     overrides.session === undefined
       ? {
           subject: "user-7",
-          scopes: ["rooms:create", "room:read", "transfers:create", "transfers:read", "transfers:cancel"],
+          scopes: ["transfers:create", "transfers:read", "transfers:cancel"],
         }
       : overrides.session;
 
@@ -78,15 +78,15 @@ describe("token endpoint", () => {
   // The browser asks; the server decides. A tampered request can only narrow
   // its own privileges, never widen them.
   it("intersects requested scopes with the granted set", async () => {
-    const broker = makeBroker({ session: { subject: "u", scopes: ["room:read"] } });
-    const response = await broker.handle(post("/token", { scopes: ["room:read", "transfers:create"] }));
+    const broker = makeBroker({ session: { subject: "u", scopes: ["transfers:read"] } });
+    const response = await broker.handle(post("/token", { scopes: ["transfers:read", "transfers:create"] }));
 
     const body = (await response!.json()) as { scopes: string[] };
-    expect(body.scopes).toEqual(["room:read"]);
+    expect(body.scopes).toEqual(["transfers:read"]);
   });
 
   it("refuses when no requested scope is permitted", async () => {
-    const broker = makeBroker({ session: { subject: "u", scopes: ["room:read"] } });
+    const broker = makeBroker({ session: { subject: "u", scopes: ["transfers:read"] } });
     const response = await broker.handle(post("/token", { scopes: ["transfers:create"] }));
 
     expect(response?.status).toBe(403);
@@ -97,7 +97,7 @@ describe("token endpoint", () => {
     const response = await broker.handle(post("/token", undefined, { origin: "https://app.example" }));
     const body = (await response!.json()) as { access_token: string };
 
-    const claims = broker.verify(get("/rooms/x", { ...auth(body.access_token), origin: "https://app.example" }));
+    const claims = broker.verify(get("/transfers/x", { ...auth(body.access_token), origin: "https://app.example" }));
     expect(claims.origin).toBe("https://app.example");
   });
 
@@ -111,79 +111,49 @@ describe("token endpoint", () => {
 describe("authorization on control-plane routes", () => {
   it("rejects a request with no token", async () => {
     const broker = makeBroker();
-    const response = await broker.handle(post("/rooms", { name: "standup" }));
+    const response = await broker.handle(post("/transfers", { source: "s3:a", destinations: ["d1"] }));
     expect(response?.status).toBe(401);
   });
 
   it("rejects a token signed with the wrong secret", async () => {
     const broker = makeBroker();
-    const { token } = mintToken({ secret: "x".repeat(32), scopes: ["rooms:create"] });
+    const { token } = mintToken({ secret: "x".repeat(32), scopes: ["transfers:create"] });
 
-    const response = await broker.handle(post("/rooms", {}, auth(token)));
+    const response = await broker.handle(post("/transfers", {}, auth(token)));
     expect(response?.status).toBe(401);
   });
 
   it("rejects a token that lacks the route's scope", async () => {
-    const broker = makeBroker({ session: { scopes: ["room:read"] } });
+    const broker = makeBroker({ session: { scopes: ["transfers:read"] } });
     const token = await tokenFor(broker);
 
-    const response = await broker.handle(post("/rooms", {}, auth(token)));
+    const response = await broker.handle(post("/transfers", {}, auth(token)));
     expect(response?.status).toBe(403);
-    expect(await response!.text()).toMatch(/rooms:create/);
+    expect(await response!.text()).toMatch(/transfers:create/);
   });
 
   it("rejects an expired token", async () => {
     const broker = makeBroker();
     const { token } = mintToken({
       secret: SECRET,
-      scopes: ["rooms:create"],
+      scopes: ["transfers:create"],
       now: () => Date.now() - 10 * 60 * 1000,
     });
 
-    const response = await broker.handle(post("/rooms", {}, auth(token)));
+    const response = await broker.handle(post("/transfers", {}, auth(token)));
     expect(response?.status).toBe(401);
   });
 });
 
-describe("rooms", () => {
-  it("creates a room and returns only browser-relevant fields", async () => {
-    const broker = makeBroker();
-    const token = await tokenFor(broker);
-
-    const response = await broker.handle(post("/rooms", { name: "standup", ttl_seconds: 600 }, auth(token)));
-
-    expect(response?.status).toBe(201);
-    const room = (await response!.json()) as Record<string, unknown>;
-    expect(room["id"]).toMatch(/^room_/);
-    expect(room["name"]).toBe("standup");
-    expect(room["media"]).toMatchObject({ url: expect.stringContaining("http") });
-  });
-
-  it("reads a room back", async () => {
-    const broker = makeBroker();
-    const token = await tokenFor(broker);
-    const created = (await (await broker.handle(post("/rooms", {}, auth(token))))!.json()) as { id: string };
-
-    const response = await broker.handle(get(`/rooms/${created.id}`, auth(token)));
-    expect(response?.status).toBe(200);
-  });
-
-  it("answers 404 for an unknown room", async () => {
-    const broker = makeBroker();
-    const token = await tokenFor(broker);
-
-    const response = await broker.handle(get("/rooms/room_missing", auth(token)));
-    expect(response?.status).toBe(404);
-  });
-
-  // A broker wired for rooms only should say so clearly rather than fail oddly.
+describe("upstream capabilities", () => {
+  // A broker wired for part of the API should say so clearly rather than fail oddly.
   it("answers 501 for a capability the upstream does not implement", async () => {
     const broker = makeBroker({ upstream: {} });
     const token = await tokenFor(broker);
 
-    const response = await broker.handle(post("/rooms", {}, auth(token)));
+    const response = await broker.handle(post("/transfers", { source: "s3:a", destinations: ["d1"] }, auth(token)));
     expect(response?.status).toBe(501);
-    expect(await response!.text()).toMatch(/createRoom/);
+    expect(await response!.text()).toMatch(/createTransfer/);
   });
 });
 
@@ -280,7 +250,7 @@ describe("error handling", () => {
   it("rejects a malformed JSON body", async () => {
     const broker = makeBroker();
     const token = await tokenFor(broker);
-    const request = new Request(`${BASE}/rooms`, {
+    const request = new Request(`${BASE}/transfers`, {
       method: "POST",
       headers: { "content-type": "application/json", ...auth(token) },
       body: "{not json",
@@ -296,17 +266,17 @@ describe("error handling", () => {
     const onError = vi.fn();
     const broker = createBeamBroker({
       secret: SECRET,
-      authorize: () => ({ scopes: ["rooms:create"] }),
+      authorize: () => ({ scopes: ["transfers:create"] }),
       onError,
       upstream: {
-        createRoom() {
+        createTransfer() {
           throw new Error("connect ECONNREFUSED 10.0.0.5:5432 user=beam password=hunter2");
         },
       },
     });
     const token = await tokenFor(broker);
 
-    const response = await broker.handle(post("/rooms", {}, auth(token)));
+    const response = await broker.handle(post("/transfers", { source: "s3:a", destinations: ["d1"] }, auth(token)));
     const text = await response!.text();
 
     expect(response?.status).toBe(500);

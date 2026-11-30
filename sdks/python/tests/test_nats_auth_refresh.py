@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import time
 import unittest
@@ -81,6 +82,34 @@ class ExpiredNatsTokenTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 401)
         self.assertEqual(fake.auth_resolves, 0)
         self.assertEqual(len(fake.envelopes), 1)
+
+    async def test_client_id_comes_from_the_resolved_auth_token(self) -> None:
+        control = TransferClientControl(api_key="b1m_fake", nats_url="nats://localhost:4222")
+        resolves = 0
+        claims = {
+            "token_type": "beam-sdk-auth",
+            "client_id": "00000000-0000-4000-8000-000000000001",
+            "exp": int(time.time()) + 3600,
+        }
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        token = f"header.{payload}.signature"
+
+        class Connection:
+            async def request(
+                self, subject: str, data: bytes, *, timeout: float
+            ) -> SimpleNamespace:
+                nonlocal resolves
+                assert subject.endswith(".resolve"), subject
+                resolves += 1
+                return SimpleNamespace(data=json.dumps({"ok": True, "token": token}).encode())
+
+        async def connection(_control: TransferClientControl) -> Connection:
+            return Connection()
+
+        with patch.object(TransferClientControl, "_connection", connection):
+            self.assertEqual(await control.client_id(), claims["client_id"])
+            self.assertEqual(await control.client_id(), claims["client_id"])
+        self.assertEqual(resolves, 1)
 
     async def test_expired_token_retries_only_once(self) -> None:
         fake, result = await self._request_with_responses(

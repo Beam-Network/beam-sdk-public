@@ -64,6 +64,13 @@
     <label>Message <input id="message" value="Hello from the SDK" /></label><button id="send">Send</button>
   </fieldset>
   <fieldset>
+    <legend>Byte streams</legend>
+    <small>Subscribe to a stream channel before the sender starts: a subscription receives the next stream only.</small>
+    <label>File <input id="file" type="file" /></label><button id="sendFile">Send file</button
+    ><button id="cancelFile">Cancel sending</button>
+    <div id="downloads"></div>
+  </fieldset>
+  <fieldset>
     <legend>Media</legend>
     <button id="camera">Publish camera + microphone</button><button id="screen">Publish screen</button
     ><button id="stopPublish">Stop publishing</button>

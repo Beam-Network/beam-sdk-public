@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import dataclass
@@ -33,22 +33,35 @@ from beam_network_sdk._nats_control import (
     TransferTerminalSignalWaiter,
     compact_signed_routes,
     is_recoverable_route_stream_error,
+    is_retryable_lifecycle_error,
     iso_now,
 )
 from beam_network_sdk._performance import PerformanceCollector, SourceSignatureHistory
 from beam_network_sdk._performance import current as current_performance
+from beam_network_sdk._validation import validate_billing_parent as _validate_billing_parent
 from beam_network_sdk._validation import validate_id as _validate_id
+from beam_network_sdk.box import (
+    BOX_SESSION_GROUP_ID_METADATA_KEY,
+    BoxDestinationSessionProvider,
+    assert_box_session_group,
+)
 from beam_network_sdk.cancellation import BeamCancellationToken, raise_if_cancelled
+from beam_network_sdk.destination_session import (
+    DestinationSessionPlanSource,
+    run_destination_session_operation,
+)
 from beam_network_sdk.exceptions import (
     BeamAPIError,
     BeamAuthError,
     BeamProviderTransferError,
     BeamRouteRecoveryPendingError,
     BeamTimeoutError,
+    BoxDestinationError,
     transfer_failed_error,
 )
 from beam_network_sdk.models import (
     AttachSignedUrlsResponse,
+    BoxProviderDestination,
     CallbackConfig,
     ChunkDestinationSigningTarget,
     ChunkSigningPlanItem,
@@ -78,6 +91,7 @@ from beam_network_sdk.models import (
     TransferTerminalEvent,
 )
 from beam_network_sdk.provider_signing import (
+    BucketLocations,
     abort_multipart_upload,
     create_multipart_upload,
     expires_at_iso,
@@ -91,8 +105,11 @@ from beam_network_sdk.provider_signing import (
     sign_final_object_head,
     sign_list_multipart_upload,
     sign_multipart_recovery,
+    sign_source_object,
     sign_source_read_range,
+    signed_url_lifetime_seconds,
     source_chunk_grant,
+    source_trusted_sha1,
 )
 
 logger = logging.getLogger("beam_network_sdk.client")
@@ -105,6 +122,19 @@ ROUTE_STREAM_BATCH_ROUTES = 1_024
 BEAM_DEFAULT_MULTIPART_CONTROL_CONCURRENCY = 2
 
 _T = TypeVar("_T")
+_Located = TypeVar("_Located", PlanningHttpSource, PreparedHttpSource, PreparedDestination)
+
+
+async def _bucket_location(lookup: Future[str | None] | None) -> str | None:
+    return None if lookup is None else await asyncio.wrap_future(lookup)
+
+
+def _with_bucket_location(entry: _Located, location: str | None) -> _Located:
+    if location is None:
+        return entry
+    return entry.model_copy(update={"metadata": {**entry.metadata, "bucket_location": location}})
+
+
 _R = TypeVar("_R")
 
 
@@ -148,10 +178,16 @@ def _huggingface_part_etags(url: str, part_size: int) -> list[str]:
     return part_etags
 
 
-def _transfer_id_for_idempotency_key(idempotency_key: str | None) -> str:
+def _transfer_id_for_idempotency_key(client_id: str, idempotency_key: str | None) -> str:
+    """Transfer id for a caller idempotency key, scoped to the authenticated client.
+
+    The same key under the same client always derives the same id, while the public id
+    is not guessable from the key alone and two clients using one key never collide.
+    No key derives a random id.
+    """
     if not idempotency_key or not idempotency_key.strip():
         return str(uuid.uuid4())
-    return _stable_uuid_from_identity(f"beam-transfer:{idempotency_key.strip()}")
+    return _stable_uuid_from_identity(f"beam-transfer:{client_id}:{idempotency_key.strip()}")
 
 
 def _route_generation_id_for_prepare_idempotency_key(idempotency_key: str) -> str:
@@ -382,9 +418,17 @@ def _multipart_group_state_key(
     return f"{transfer_id}:{destination_id}:{source_id}:{final_object_key}"
 
 
-def _is_direct_put_destination(destination: ProviderDestinationConfig) -> bool:
-    """Destinations that take one plain PUT per chunk instead of an S3 multipart upload."""
-    return isinstance(destination, (HippiusProviderDestination, HuggingFaceProviderDestination))
+def _uses_s3_multipart_upload(destination: ProviderDestinationConfig) -> bool:
+    """Destinations written through an S3 multipart upload.
+
+    The others never get an S3 multipart group: Hippius and Hugging Face take one plain PUT
+    per chunk, and BeamCore rejects multipart route metadata for them; a Box destination has
+    its own ``box_session`` group.
+    """
+    return not isinstance(
+        destination,
+        (HippiusProviderDestination, HuggingFaceProviderDestination, BoxProviderDestination),
+    )
 
 
 def _positive_integer(value: Any, label: str) -> int:
@@ -499,7 +543,7 @@ def _restore_provider_multipart_identities(
             destination = destination_by_id.get(target.destination_id)
             if destination is None:
                 raise ValueError("provider_multipart_recovery_destination_invalid")
-            if _is_direct_put_destination(destination):
+            if not _uses_s3_multipart_upload(destination):
                 continue
             object_key = target.final_object_keys.get(source.source_id)
             if not object_key:
@@ -544,7 +588,7 @@ def _create_multipart_group_waiters(
     for source in _plan_descriptor(prepared).sources:
         for destination in _plan_descriptor(prepared).destinations:
             config = destination_by_id.get(destination.destination_id)
-            if config is None or _is_direct_put_destination(config):
+            if config is None or not _uses_s3_multipart_upload(config):
                 continue
             final_object_key = destination.final_object_keys.get(source.source_id)
             if not final_object_key:
@@ -629,6 +673,7 @@ _RECOVERY_SECRET_FIELDS = (
     "password",
     "account_key",
     "sas_token",
+    "client_secret",
 )
 
 
@@ -706,16 +751,22 @@ class _RouteStreamSender:
 
     async def add_manifest_groups(
         self,
-        groups: list[MultipartGroupManifest | dict[str, Any]],
+        groups: Sequence[MultipartGroupManifest | dict[str, Any]],
     ) -> None:
         if not groups:
             return
-        normalized = [MultipartGroupManifest.model_validate(group).model_dump() for group in groups]
-        for group in normalized:
-            if group["final_object_metadata"]["beam-transfer-id"] != self._transfer_id:
+        normalized: list[dict[str, Any]] = []
+        for group in groups:
+            if isinstance(group, dict) and group.get("kind") == "box_session":
+                assert_box_session_group(group)
+                normalized.append(group)
+                continue
+            manifest = MultipartGroupManifest.model_validate(group).model_dump()
+            if manifest["final_object_metadata"]["beam-transfer-id"] != self._transfer_id:
                 raise ValueError(
-                    f"multipart group {group['multipart_group_id']} transfer identity does not match"
+                    f"multipart group {manifest['multipart_group_id']} transfer identity does not match"
                 )
+            normalized.append(manifest)
 
         async def attach(group: dict[str, Any]) -> None:
             identity = _stable_manifest_batch_identity([group])
@@ -920,6 +971,10 @@ class TransferManager:
         ] = {}
         self._integrity_audit_submissions: dict[str, asyncio.Future[None]] = {}
         self._integrity_grant_cache: dict[str, dict[str, Any]] = {}
+        #: Box destinations by transfer: served from prepare until the transfer is terminal or
+        #: the manager closes.
+        self._destination_sessions: dict[str, BoxDestinationSessionProvider] = {}
+        self._bucket_locations = BucketLocations()
         self._on_diagnostics = on_diagnostics
         self._diagnostic_pending = False
         self._closed = False
@@ -976,9 +1031,20 @@ class TransferManager:
                 self._integrity_audit_submissions.pop(audit_id, None)
 
     async def close(self) -> None:
+        """Close the manager.
+
+        A Box destination cannot finish without this client, so every Box session still
+        running is abandoned and every token minted for it revoked.
+        """
         if self._closed:
             return
         self._closed = True
+        await asyncio.gather(
+            *(
+                self._finish_destination_session(transfer_id, "closed")
+                for transfer_id in list(self._destination_sessions)
+            )
+        )
         await asyncio.to_thread(
             self._route_signing_executor.shutdown,
             wait=True,
@@ -998,10 +1064,18 @@ class TransferManager:
         progressive_mode: bool = False,
         idempotency_key: str | None = None,
         signed_url_flow: SignedUrlFlow = "signed_url",
+        billing_parent: str | None = None,
     ) -> TransferCreateResponse:
-        """Create a BeamCore transfer from provider-agnostic source/destination configs."""
+        """Create a BeamCore transfer from provider-agnostic source/destination configs.
+
+        ``billing_parent`` names the billing operation the transfer belongs to, such as the
+        workflow run that starts it; Beam records the transfer's charge under it.
+        """
+        _validate_billing_parent(billing_parent)
         body: dict[str, Any] = {
-            "transfer_id": _transfer_id_for_idempotency_key(idempotency_key),
+            "transfer_id": _transfer_id_for_idempotency_key(
+                await self._control.client_id(), idempotency_key
+            ),
             "sources": [
                 source.model_dump(exclude_none=True) if hasattr(source, "model_dump") else source
                 for source in sources
@@ -1028,6 +1102,8 @@ class TransferManager:
             ]
         if progressive_mode:
             body["progressive_mode"] = True
+        if billing_parent is not None:
+            body["billing_parent"] = billing_parent
         data = await self._control.request(
             "transfer.create",
             body,
@@ -1060,7 +1136,63 @@ class TransferManager:
         if result.status in {"completed", "failed", "cancelled"}:
             self._control.release_recovery_lease(transfer_id)
             self._stop_recovery_signer(transfer_id)
+            await self._finish_destination_session(transfer_id, result.status)
         return result
+
+    async def _serve_destination_session(
+        self, transfer_id: str, provider: BoxDestinationSessionProvider
+    ) -> None:
+        async def handle(group_id: str, operation: str, args: dict[str, Any]) -> dict[str, Any]:
+            return await run_destination_session_operation(provider, group_id, operation, args)
+
+        await self._control.serve_destination_session(transfer_id, handle)
+        self._destination_sessions[transfer_id] = provider
+
+    async def _finish_destination_session(self, transfer_id: str, outcome: str) -> None:
+        """End a transfer's Box destination session.
+
+        BeamCore finalizes or abandons every group before the transfer is terminal; whatever it
+        left open is abandoned here unless the transfer completed, and every token still live
+        is revoked.
+        """
+        provider = self._destination_sessions.pop(transfer_id, None)
+        if provider is None:
+            return
+        try:
+            if outcome != "completed":
+                await provider.abandon_all(f"transfer_{outcome}")
+            await provider.close()
+        except Exception as exc:
+            # A token that could not be revoked still expires on its own within about an hour.
+            logger.warning(
+                "beam_box_destination_cleanup_failed transfer_id=%s diagnostic=%s",
+                transfer_id,
+                safe_error_diagnostic(exc, retryable=False),
+            )
+        finally:
+            self._control.stop_destination_session(transfer_id)
+
+    async def _trusted_sha1(self, source: DestinationSessionPlanSource) -> str | None:
+        return await self._run_in_executor(
+            source_trusted_sha1, source=source.config, prepared=source.prepared
+        )
+
+    async def _sign_source_object(
+        self,
+        source: DestinationSessionPlanSource,
+        plan: CompactTransferPlanDescriptor,
+        *,
+        expires_in: int,
+    ) -> dict[str, Any]:
+        """One whole read of a planned source, pinned as every read of it is."""
+        if_match, version_id = _planned_source_pin(plan, source.prepared.source_id)
+        return await self._run_in_executor(
+            sign_source_object,
+            source=source.config,
+            expires_in=expires_in,
+            if_match=if_match,
+            version_id=version_id,
+        )
 
     async def _submit_integrity_audit_grants_if_present(self, status: TransferStatusInfo) -> None:
         challenge = status.integrity_audit_challenge
@@ -1301,6 +1433,7 @@ class TransferManager:
         idempotency_key: str | None = None,
         signed_url_flow: SignedUrlFlow = "signed_url",
         route_generation_id: str | None = None,
+        billing_parent: str | None = None,
     ) -> TransferPrepareResponse:
         """Prepare a signed-URL transfer and receive BeamCore's chunk plan."""
         return await self._prepare_with_request_key(
@@ -1312,6 +1445,7 @@ class TransferManager:
             idempotency_key=idempotency_key,
             signed_url_flow=signed_url_flow,
             route_generation_id=route_generation_id,
+            billing_parent=billing_parent,
         )
 
     async def _prepare_with_request_key(
@@ -1327,8 +1461,12 @@ class TransferManager:
         route_generation_id: str | None = None,
         request_key: str | None = None,
         provider_part_size: int | None = None,
+        billing_parent: str | None = None,
     ) -> TransferPrepareResponse:
-        effective_transfer_id = transfer_id or _transfer_id_for_idempotency_key(idempotency_key)
+        _validate_billing_parent(billing_parent)
+        effective_transfer_id = transfer_id or _transfer_id_for_idempotency_key(
+            await self._control.client_id(), idempotency_key
+        )
         _validate_id(effective_transfer_id, "transfer_id")
         prepare_idempotency_key = request_key or f"transfer:{effective_transfer_id}:prepare"
         body: dict[str, Any] = {
@@ -1348,6 +1486,8 @@ class TransferManager:
         if urls_expires_at:
             body["urls_expires_at"] = urls_expires_at
         body["signed_url_flow"] = signed_url_flow
+        if billing_parent is not None:
+            body["billing_parent"] = billing_parent
         data = await self._control.request(
             "transfer.prepare",
             body,
@@ -1494,7 +1634,13 @@ class TransferManager:
     ) -> TransferPlanResponse:
         """Plan a provider-backed transfer without creating transfer or upload state."""
         loop = asyncio.get_running_loop()
-        prepared_sources = await asyncio.gather(
+        described_destinations = [
+            prepare_provider_destination(destination, index=index)
+            for index, destination in enumerate(destinations)
+        ]
+        destination_locations = [self._bucket_locations.lookup(item) for item in destinations]
+        source_locations = [self._bucket_locations.lookup(item) for item in sources]
+        discovered_sources = await asyncio.gather(
             *(
                 loop.run_in_executor(
                     self._route_signing_executor,
@@ -1503,9 +1649,15 @@ class TransferManager:
                 for index, source in enumerate(sources)
             )
         )
+        prepared_sources = [
+            _with_bucket_location(source, await _bucket_location(lookup))
+            for source, lookup in zip(discovered_sources, source_locations, strict=True)
+        ]
         prepared_destinations = [
-            prepare_provider_destination(destination, index=index)
-            for index, destination in enumerate(destinations)
+            _with_bucket_location(destination, await _bucket_location(lookup))
+            for destination, lookup in zip(
+                described_destinations, destination_locations, strict=True
+            )
         ]
         return await self.plan(
             sources=prepared_sources,
@@ -1521,7 +1673,7 @@ class TransferManager:
         destinations: list[ProviderDestinationConfig],
         transfer_id: str | None = None,
         name: str | None = None,
-        expires_in: int = 3600,
+        expires_in: int | None = None,
         distribute: bool = False,
         idempotency_key: str | None = None,
         signed_url_flow: SignedUrlFlow = "signed_url",
@@ -1532,6 +1684,7 @@ class TransferManager:
         | None = None,
         throw_if_cancelled: Callable[..., Awaitable[None] | None] | None = None,
         ownership: BeamCancellationToken | None = None,
+        billing_parent: str | None = None,
     ) -> TransferPrepareResponse:
         """Prepare, sign, and attach a provider-backed transfer.
 
@@ -1557,6 +1710,12 @@ class TransferManager:
 
         ``asyncio`` cancellation of the calling task behaves like
         ``throw_if_cancelled``: the recovery lease continues the transfer.
+
+        ``expires_in`` is the lifetime of the transfer's signed URLs in seconds. It defaults
+        to :func:`signed_url_lifetime_seconds` of the source bytes times the destinations.
+
+        ``billing_parent`` names the billing operation the transfer belongs to, such as the
+        workflow run that starts it; Beam records the transfer's charge under it.
         """
         if transfer_id:
             _validate_id(transfer_id, "transfer_id")
@@ -1575,6 +1734,7 @@ class TransferManager:
             on_multipart_group_ready=on_multipart_group_ready,
             throw_if_cancelled=throw_if_cancelled,
             ownership=ownership,
+            billing_parent=billing_parent,
         )
 
     async def resume_provider_transfer(
@@ -1585,7 +1745,7 @@ class TransferManager:
         sources: list[ProviderSourceConfig],
         destinations: list[ProviderDestinationConfig],
         name: str | None = None,
-        expires_in: int = 3600,
+        expires_in: int | None = None,
         distribute: bool = True,
         signed_url_flow: SignedUrlFlow = "signed_url",
         on_before_transfer_prepare: Callable[[], Awaitable[None] | None] | None = None,
@@ -1594,6 +1754,7 @@ class TransferManager:
         | None = None,
         throw_if_cancelled: Callable[..., Awaitable[None] | None] | None = None,
         ownership: BeamCancellationToken | None = None,
+        billing_parent: str | None = None,
     ) -> TransferPrepareResponse:
         """Take over an existing provider transfer in a new process (TS ``resumeProviderTransfer``).
 
@@ -1630,6 +1791,7 @@ class TransferManager:
             throw_if_cancelled=throw_if_cancelled,
             ownership=ownership,
             resume_multipart_groups=identities,
+            billing_parent=billing_parent,
         )
 
     async def create_transfer(
@@ -1639,7 +1801,7 @@ class TransferManager:
         destinations: list[ProviderDestinationConfig],
         transfer_id: str | None = None,
         name: str | None = None,
-        expires_in: int = 3600,
+        expires_in: int | None = None,
         distribute: bool = True,
         idempotency_key: str | None = None,
         signed_url_flow: SignedUrlFlow = "signed_url",
@@ -1650,6 +1812,7 @@ class TransferManager:
         | None = None,
         throw_if_cancelled: Callable[..., Awaitable[None] | None] | None = None,
         ownership: BeamCancellationToken | None = None,
+        billing_parent: str | None = None,
     ) -> TransferPrepareResponse:
         """TypeScript ``createTransfer``: :meth:`prepare_provider_transfer` that distributes.
 
@@ -1671,6 +1834,7 @@ class TransferManager:
             on_multipart_group_ready=on_multipart_group_ready,
             throw_if_cancelled=throw_if_cancelled,
             ownership=ownership,
+            billing_parent=billing_parent,
         )
 
     async def _execute_provider_transfer(
@@ -1680,7 +1844,7 @@ class TransferManager:
         destinations: list[ProviderDestinationConfig],
         transfer_id: str | None,
         name: str | None,
-        expires_in: int,
+        expires_in: int | None,
         distribute: bool,
         idempotency_key: str | None,
         signed_url_flow: SignedUrlFlow,
@@ -1692,7 +1856,10 @@ class TransferManager:
         throw_if_cancelled: Callable[..., Awaitable[None] | None] | None = None,
         ownership: BeamCancellationToken | None = None,
         resume_multipart_groups: list[ProviderMultipartGroupIdentity] | None = None,
+        billing_parent: str | None = None,
     ) -> TransferPrepareResponse:
+        _validate_billing_parent(billing_parent)
+
         def assert_ownership() -> None:
             if ownership is not None:
                 ownership.raise_if_cancelled()
@@ -1707,71 +1874,151 @@ class TransferManager:
         # recovery lease scrubs their credentials. Callers' objects are never mutated.
         preparation_started = time.monotonic()
         discovery_metrics = PerformanceCollector()
+        discovery_expires_in = 3600 if expires_in is None else expires_in
 
         def discover(source: ProviderSourceConfig, index: int) -> PreparedHttpSource:
             token = current_performance.set(discovery_metrics)
             try:
-                return prepare_provider_source(source, index=index, expires_in=expires_in)
+                return prepare_provider_source(source, index=index, expires_in=discovery_expires_in)
             finally:
                 current_performance.reset(token)
 
         retained_sources = [source.model_copy(deep=True) for source in sources]
         retained_destinations = [destination.model_copy(deep=True) for destination in destinations]
-        prepared_destinations = [
+        box_destination = next(
+            (item for item in retained_destinations if isinstance(item, BoxProviderDestination)),
+            None,
+        )
+        if box_destination is not None and len(retained_destinations) != 1:
+            raise BoxDestinationError(
+                "box_destination_not_alone",
+                "a Box destination must be its transfer's only destination",
+            )
+        if box_destination is not None and resume_multipart_groups is not None:
+            raise BoxDestinationError(
+                "box_destination_not_resumable",
+                "a Box destination's upload sessions and tokens live in the client that "
+                "prepared it; another owner cannot resume it",
+            )
+        described_destinations = [
             prepare_provider_destination(destination, index=index)
             for index, destination in enumerate(retained_destinations)
         ]
         destination_by_id: dict[str, ProviderDestinationConfig] = {
             prepared.destination_id: destination
             for prepared, destination in zip(
-                prepared_destinations, retained_destinations, strict=True
+                described_destinations, retained_destinations, strict=True
             )
         }
+        destination_locations = [
+            self._bucket_locations.lookup(item) for item in retained_destinations
+        ]
+        source_locations = [self._bucket_locations.lookup(item) for item in retained_sources]
         await check_foreground_cancelled()
         loop = asyncio.get_running_loop()
-        prepared_sources = list(
-            await asyncio.gather(
-                *(
-                    loop.run_in_executor(
-                        self._route_signing_executor,
-                        partial(discover, source, index=index),
-                    )
-                    for index, source in enumerate(retained_sources)
+        discovered_sources = await asyncio.gather(
+            *(
+                loop.run_in_executor(
+                    self._route_signing_executor,
+                    partial(discover, source, index=index),
                 )
+                for index, source in enumerate(retained_sources)
+            )
+        )
+        prepared_sources = [
+            _with_bucket_location(source, await _bucket_location(lookup))
+            for source, lookup in zip(discovered_sources, source_locations, strict=True)
+        ]
+        prepared_destinations = [
+            _with_bucket_location(destination, await _bucket_location(lookup))
+            for destination, lookup in zip(
+                described_destinations, destination_locations, strict=True
+            )
+        ]
+        signed_expires_in = (
+            expires_in
+            if expires_in is not None
+            else signed_url_lifetime_seconds(
+                sum(source.size for source in prepared_sources) * len(prepared_destinations)
             )
         )
         await check_foreground_cancelled()
-        huggingface_states, provider_part_size = await self._plan_huggingface_uploads(
-            sources=retained_sources,
-            prepared_sources=prepared_sources,
-            destinations=retained_destinations,
-            prepared_destinations=prepared_destinations,
-        )
-        discovery_seconds = time.monotonic() - preparation_started
-        await check_foreground_cancelled()
-        if on_before_transfer_prepare is not None:
-            await _maybe_await(on_before_transfer_prepare())
-        assert_ownership()
-        prepared = await self._prepare_with_request_key(
-            sources=prepared_sources,
-            destinations=prepared_destinations,
-            transfer_id=transfer_id,
-            name=name,
-            idempotency_key=idempotency_key,
-            signed_url_flow=signed_url_flow,
-            route_generation_id=route_generation_id,
-            # A resumed owner prepares under a fresh key, so it gets a new route generation.
-            request_key=(
-                f"transfer:{transfer_id}:prepare:resume:{uuid.uuid4()}"
-                if resume_multipart_groups is not None
-                else None
-            ),
-            provider_part_size=provider_part_size,
-        )
-        if resume_multipart_groups is not None and prepared.transfer_id != transfer_id:
-            raise ValueError("resumed provider transfer id mismatch")
-        assert_ownership()
+        transfer_sources = list(zip(prepared_sources, retained_sources, strict=True))
+        destination_session: BoxDestinationSessionProvider | None = None
+        destination_part_size: int | None = None
+        if box_destination is not None:
+            destination_session = BoxDestinationSessionProvider(
+                config=box_destination,
+                destination_id=prepared_destinations[0].destination_id,
+                trusted_sha1=self._trusted_sha1,
+                sign_source=partial(self._sign_source_object, expires_in=signed_expires_in),
+            )
+            plan = await destination_session.plan(
+                [
+                    DestinationSessionPlanSource(prepared=prepared_source, config=config)
+                    for prepared_source, config in transfer_sources
+                ]
+            )
+            destination_part_size = plan.provider_part_size
+            transfer_sources = [
+                (prepared_source, config)
+                for prepared_source, config in transfer_sources
+                if prepared_source.source_id not in plan.written_source_ids
+            ]
+        else:
+            empty = next((item for item in prepared_sources if item.size == 0), None)
+            if empty is not None:
+                raise ValueError(
+                    f"source {empty.source_id} is empty; Beam cannot transfer an empty file"
+                )
+        try:
+            huggingface_states, provider_part_size = await self._plan_huggingface_uploads(
+                sources=[config for _, config in transfer_sources],
+                prepared_sources=[prepared_source for prepared_source, _ in transfer_sources],
+                destinations=retained_destinations,
+                prepared_destinations=prepared_destinations,
+            )
+            discovery_seconds = time.monotonic() - preparation_started
+            await check_foreground_cancelled()
+            if on_before_transfer_prepare is not None:
+                await _maybe_await(on_before_transfer_prepare())
+            assert_ownership()
+            prepared = await self._prepare_with_request_key(
+                sources=[prepared_source for prepared_source, _ in transfer_sources],
+                destinations=prepared_destinations,
+                transfer_id=transfer_id,
+                name=name,
+                idempotency_key=idempotency_key,
+                signed_url_flow=signed_url_flow,
+                route_generation_id=route_generation_id,
+                # A resumed owner prepares under a fresh key, so it gets a new route generation.
+                request_key=(
+                    f"transfer:{transfer_id}:prepare:resume:{uuid.uuid4()}"
+                    if resume_multipart_groups is not None
+                    else None
+                ),
+                billing_parent=billing_parent,
+                provider_part_size=(
+                    destination_part_size
+                    if destination_part_size is not None
+                    else provider_part_size
+                ),
+            )
+            if resume_multipart_groups is not None and prepared.transfer_id != transfer_id:
+                raise ValueError("resumed provider transfer id mismatch")
+            assert_ownership()
+            if destination_session is not None and prepared.success:
+                destination_session.assert_plan(prepared)
+                await self._serve_destination_session(prepared.transfer_id, destination_session)
+        except BaseException:
+            if destination_session is not None:
+                with suppress(Exception):
+                    await destination_session.abandon_all("prepare_failed")
+            raise
         if not prepared.success:
+            if destination_session is not None:
+                with suppress(Exception):
+                    await destination_session.abandon_all("prepare_failed")
             return prepared
         descriptor = _plan_descriptor(prepared)
         prepared_transfer_id = prepared.transfer_id
@@ -1781,8 +2028,7 @@ class TransferManager:
             self._huggingface_uploads[prepared_transfer_id] = huggingface_states
         huggingface_by_destination = {state.destination_id: state for state in huggingface_states}
         source_by_id: dict[str, ProviderSourceConfig] = {
-            prepared_source.source_id: source
-            for prepared_source, source in zip(prepared_sources, retained_sources, strict=True)
+            prepared_source.source_id: source for prepared_source, source in transfer_sources
         }
 
         # Uploads this owner created (cleanup authority) and fully signed groups (recovery).
@@ -1832,7 +2078,7 @@ class TransferManager:
                     plan_identity=f"{descriptor.plan_nonce}:{generation_id}",
                     signed_url_flow=signed_url_flow,
                     route_generation_id=generation_id,
-                    urls_expires_at=expires_at_iso(expires_in),
+                    urls_expires_at=expires_at_iso(signed_expires_in),
                 )
                 route_stream = stream
                 stream.telemetry.seed_discovery(discovery_metrics)
@@ -1849,6 +2095,10 @@ class TransferManager:
                     stream.telemetry.observe_duration("sdk.discovery", discovery_seconds)
                 route_stream_begin_attempted = True
                 await stream.begin()
+                # A replay carries no session group: BeamCore recovers each one with
+                # describe_group.
+                if destination_session is not None and not recovery_replay:
+                    await stream.add_manifest_groups(await destination_session.manifest_groups())
                 group_waiters = _create_multipart_group_waiters(prepared, destination_by_id)
 
                 async def on_group_ready(state: _MultipartUploadState) -> None:
@@ -1885,7 +2135,7 @@ class TransferManager:
                         prepared=prepared,
                         destination_by_id=destination_by_id,
                         multipart_uploads=multipart_uploads,
-                        expires_in=expires_in,
+                        expires_in=signed_expires_in,
                         on_group_ready=on_group_ready,
                         on_group_failed=on_group_failed,
                         ownership=ownership,
@@ -1947,7 +2197,7 @@ class TransferManager:
                     if not final_object_key:
                         raise ValueError("destination signing target is missing object_key")
                     upload: _MultipartUploadState | None = None
-                    if not _is_direct_put_destination(destination):
+                    if _uses_s3_multipart_upload(destination):
                         waiter = group_waiters.get(
                             _multipart_group_state_key(
                                 prepared_transfer_id,
@@ -1986,13 +2236,16 @@ class TransferManager:
                         target=target,
                         source=source,
                         destination=destination,
-                        expires_in=expires_in,
+                        expires_in=signed_expires_in,
                         upload=upload,
                         final_object_key=final_object_key,
                         part_number=part_number,
                         transfer_id=prepared_transfer_id,
                         signed_url_flow=signed_url_flow,
                         huggingface=huggingface_by_destination.get(target.destination_id),
+                        box_target=self._box_route_target(
+                            prepared_transfer_id, destination, chunk.source_id
+                        ),
                     )
                     stream.telemetry.observe("sdk.signing", started)
                     return route
@@ -2007,7 +2260,7 @@ class TransferManager:
                             source_chunk_grant,
                             chunk=chunk,
                             source=source_by_id.get(chunk.source_id),
-                            expires_in=expires_in,
+                            expires_in=signed_expires_in,
                             if_match=source_if_match,
                             version_id=source_version_id,
                         )
@@ -2083,6 +2336,7 @@ class TransferManager:
                         abort_before_cancel=not route_stream_begin_attempted,
                     )
                 finally:
+                    await self._finish_destination_session(prepared_transfer_id, "failed")
                     # The retained configs own the credentials multipart cleanup uses, so
                     # the lease (whose disposal scrubs them) is released only afterwards.
                     self._control.release_recovery_lease(prepared_transfer_id)
@@ -2126,7 +2380,7 @@ class TransferManager:
                 destinations_by_id=destination_by_id,
                 multipart_uploads=recovery_multipart_uploads,
                 huggingface_by_destination=huggingface_by_destination,
-                expires_in=expires_in,
+                expires_in=signed_expires_in,
                 ownership=ownership,
             )
             self._control.register_recovery_lease(
@@ -2196,7 +2450,7 @@ class TransferManager:
                     raise ValueError(
                         f"BeamCore returned unknown destination_id: {destination_plan.destination_id}"
                     )
-                if _is_direct_put_destination(destination):
+                if not _uses_s3_multipart_upload(destination):
                     return None, None
                 final_object_key = destination_plan.final_object_keys.get(source.source_id)
                 if not final_object_key:
@@ -2427,7 +2681,7 @@ class TransferManager:
                     raise ValueError("route recovery destination_metadata must be an object")
                 upload = (
                     None
-                    if _is_direct_put_destination(destination)
+                    if not _uses_s3_multipart_upload(destination)
                     else await self._recovery_multipart_upload_state(
                         prepared=prepared,
                         destination=destination,
@@ -2489,6 +2743,7 @@ class TransferManager:
                     transfer_id=transfer_id,
                     signed_url_flow="signed_url",
                     huggingface=huggingface_by_destination.get(destination_id),
+                    box_target=self._box_route_target(transfer_id, destination, source_id),
                 )
                 raise_if_cancelled(ownership)
                 # v7 multipart recovery: renew direct controls, or sign a staged
@@ -2831,6 +3086,19 @@ class TransferManager:
     ) -> SignedChunkRoute:
         return await self._run_in_executor(self._sign_provider_route_sync, **kwargs)
 
+    def _box_route_target(
+        self, transfer_id: str, destination: ProviderDestinationConfig, source_id: str
+    ) -> tuple[str, str] | None:
+        """``(dest_url, group_id)`` of a Box destination's route; ``None`` for other providers."""
+        if not isinstance(destination, BoxProviderDestination):
+            return None
+        provider = self._destination_sessions.get(transfer_id)
+        if provider is None:
+            raise ValueError(
+                f"the Box destination session of transfer {transfer_id} is not running"
+            )
+        return provider.route_target(source_id)
+
     @staticmethod
     def _sign_provider_route_sync(
         *,
@@ -2846,8 +3114,29 @@ class TransferManager:
         signed_url_flow: SignedUrlFlow,
         huggingface: _HuggingFaceUploadState | None = None,
         source_grant: tuple[str, dict[str, str], str] | None = None,
+        box_target: tuple[str, str] | None = None,
     ) -> SignedChunkRoute:
         del transfer_id
+        if isinstance(destination, BoxProviderDestination):
+            if box_target is None:
+                raise ValueError("a Box destination route needs its session group")
+            session_url, group_id = box_target
+            # The group carries the credentials; the route names it and nothing else.
+            metadata: dict[str, Any] = {BOX_SESSION_GROUP_ID_METADATA_KEY: group_id}
+            if "delivery_index" in target.metadata:
+                metadata["delivery_index"] = target.metadata["delivery_index"]
+            return sign_destination_route(
+                source_grant=source_grant,
+                chunk=chunk,
+                target=target.model_copy(
+                    update={"object_key": final_object_key, "metadata": metadata}
+                ),
+                source=source,
+                destination=destination,
+                expires_in=expires_in,
+                dest_url=session_url,
+            )
+
         if isinstance(destination, HuggingFaceProviderDestination):
             if huggingface is None:
                 raise ValueError(f"huggingface upload state is missing for {target.destination_id}")
@@ -2886,7 +3175,7 @@ class TransferManager:
                 source_grant=source_grant,
                 chunk=chunk,
                 target=target.model_copy(
-                    update={"metadata": _part_route_metadata(target.metadata)}
+                    update={"metadata": _direct_put_route_metadata(target.metadata)}
                 ),
                 source=source,
                 destination=destination,
@@ -2936,6 +3225,7 @@ class TransferManager:
         progressive_mode: bool = False,
         idempotency_key: str | None = None,
         signed_url_flow: SignedUrlFlow = "signed_url",
+        billing_parent: str | None = None,
     ) -> TransferCreateResponse:
         """Create a transfer and immediately distribute it."""
         result = await self.create(
@@ -2949,6 +3239,7 @@ class TransferManager:
             progressive_mode=progressive_mode,
             idempotency_key=idempotency_key,
             signed_url_flow=signed_url_flow,
+            billing_parent=billing_parent,
         )
         if result.success:
             await self.distribute(result.transfer_id)
@@ -2987,20 +3278,27 @@ class TransferManager:
             )
         try:
             while True:
-                status = await self.status(transfer_id)
-                if status.is_complete:
+                # A status request can fail while Runtime restarts; the transfer's recovery lease keeps it going.
+                status: TransferStatusInfo | None = None
+                try:
+                    status = await self.status(transfer_id)
+                except Exception as exc:
+                    if not is_retryable_lifecycle_error(exc):
+                        raise
+                if status is not None and status.is_complete:
                     # The parts have landed; publish them as a Hub commit before reporting success.
                     await self.finalize_huggingface_uploads(transfer_id)
                     return status
-                if status.status == "failed":
+                if status is not None and status.status == "failed":
                     raise transfer_failed_error(transfer_id, status.error_message)
-                if status.status == "cancelled":
+                if status is not None and status.status == "cancelled":
                     raise BeamAPIError(status_code=409, detail="Transfer cancelled")
                 elapsed = loop.time() - start
                 if elapsed >= timeout:
+                    last_status = status.status if status is not None else "unavailable"
                     raise BeamTimeoutError(
                         f"Transfer {transfer_id} did not complete within {timeout}s "
-                        f"(last status: {status.status})"
+                        f"(last status: {last_status})"
                     )
                 wait_seconds = min(
                     timeout - elapsed,

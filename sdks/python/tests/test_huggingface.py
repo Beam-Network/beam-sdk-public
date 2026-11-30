@@ -263,6 +263,9 @@ class HuggingFaceProviderTransferTests(unittest.IsolatedAsyncioTestCase):
         calls: list[dict] = []
 
         class Control:
+            async def client_id(self) -> str:
+                return "11111111-1111-4111-8111-111111111111"
+
             async def request(
                 self,
                 message_type: str,

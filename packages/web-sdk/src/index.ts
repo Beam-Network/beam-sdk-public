@@ -1,17 +1,19 @@
 /**
  * Beam Web SDK.
  *
- * @example Publishable key from the Beam console — no backend required.
+ * @example A call with a media token from your backend.
  * ```ts
- * import { Beam } from "@beam-network/web-sdk";
+ * import { Call, customerKeyProvider } from "@beam-network/web-sdk";
  *
- * const beam = new Beam({ clientKey: "bm_pub_…" });
- * const room = await beam.rooms.create({ name: "standup" });
- * const session = await beam.rooms.join(room, { publish: await beam.media.camera() });
- * session.on("track.added", ({ stream }) => attach(stream));
+ * const call = await Call.join(() => api.mediaToken(roomId), {
+ *   directoryUrl: "https://directory.example.com",
+ *   e2ee: { keyProvider: customerKeyProvider({ url: "/api/media-keys" }) },
+ * });
+ * call.on("track.subscribed", (track) => grid.append(track.attach()));
+ * await call.publishCamera();
  * ```
  *
- * @example Your own backend mints the tokens.
+ * @example Transfers, with tokens from your own broker.
  * ```ts
  * const beam = new Beam({ tokenEndpoint: "/api/beam/token" });
  * ```
@@ -39,25 +41,8 @@ export type { Emitter, Listener, Unsubscribe } from "./core/events/index.js";
 export type { LogLevel, LogSink, Logger } from "./core/logger/index.js";
 export type { ReconnectState } from "./core/retry/index.js";
 
-export { camera, media, microphone, screen, stopStream } from "./media/index.js";
-
-export { Rooms } from "./rooms/index.js";
-export type {
-  CreateRoomOptions,
-  JoinRoomOptions,
-  Participant,
-  ParticipantId,
-  RemoteTrack,
-  Room,
-  RoomId,
-  RoomMediaEndpoint,
-  RoomSession,
-  RoomSessionEvents,
-  RoomSessionState,
-} from "./rooms/index.js";
-
-export { Broadcast, BroadcastConnection } from "./broadcast/index.js";
-export type { BroadcastEvents, PublishOptions, WatchOptions } from "./broadcast/index.js";
+// Calls, stages and broadcasts (media tokens from your backend): docs/web-sdk/media.md.
+export * from "./media/index.js";
 
 export { Transfers, TERMINAL_STATUSES } from "./transfers/index.js";
 export type {

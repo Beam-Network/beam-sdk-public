@@ -1,6 +1,6 @@
 {
   "name": "@beam-network/cli",
-  "version": "0.4.4",
+  "version": "0.4.7",
   "description": "Command line tools for BEAM transfers.",
   "keywords": [
     "beam",
@@ -39,9 +39,10 @@
     "access": "public"
   },
   "dependencies": {
-    "@beam-network/sdk": "0.9.4"
+    "@beam-network/sdk": "0.12.0"
   },
   "devDependencies": {
+    "@msgpack/msgpack": "^3.1.3",
     "@types/node": "^22.10.0",
     "typescript": "^5.5.0"
   },

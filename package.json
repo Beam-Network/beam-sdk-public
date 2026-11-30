@@ -10,7 +10,7 @@
     "packages/web-sdk",
     "packages/web-sdk-server",
     "sdks/typescript",
-    "examples/rooms-and-broadcast"
+    "examples/transfers"
   ],
   "scripts": {
     "build": "npm run build -w @beam-network/sdk && npm run build -w @beam-network/cli && npm run build -w @beam-network/vscode && npm run build:web",
@@ -19,17 +19,18 @@
     "test:python": "cd sdks/python && (python -m unittest discover -s tests || ../../python/.venv/bin/python -m unittest discover -s tests)",
     "test:typescript": "npm run test -w @beam-network/sdk && npm run test -w @beam-network/cli && npm run test -w @beam-network/vscode && npm run test:web",
     "test:web": "npm run test -w @beam-network/web-sdk && npm run test -w @beam-network/web-sdk-server",
-    "test:go": "cd sdks/go && CGO_ENABLED=0 go test ./...",
+    "test:go": "cd sdks/go && CGO_ENABLED=0 go test ./... && npm run test:go-media --prefix ../..",
     "test:rust": "cd sdks/rust && cargo test",
     "lint": "npm run lint:python && npm run lint:typescript && npm run lint:go && npm run lint:rust",
     "lint:python": "cd sdks/python && (python -m ruff check beam_network_sdk || ../../python/.venv/bin/python -m ruff check beam_network_sdk)",
     "lint:typescript": "npm run lint -w @beam-network/sdk && npm run lint -w @beam-network/cli && npm run lint -w @beam-network/vscode && npm run lint:web",
     "lint:web": "npm run typecheck -w @beam-network/web-sdk && npm run typecheck -w @beam-network/web-sdk-server && eslint .",
-    "lint:go": "cd sdks/go && test -z \"$(gofmt -l .)\"",
+    "lint:go": "cd sdks/go && test -z \"$(gofmt -l .)\" && cd ../../examples && test -z \"$(gofmt -l server-recorder server-music-bot-go server-backend-go)\"",
     "lint:rust": "cd sdks/rust && cargo fmt --check",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "package:check": "npm run package:check -w @beam-network/web-sdk && npm run package:check -w @beam-network/web-sdk-server"
+    "package:check": "npm run package:check -w @beam-network/web-sdk && npm run package:check -w @beam-network/web-sdk-server",
+    "test:go-media": "cd sdks/go/media/participant && go vet ./... && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test ./... && cd ../bot && go vet ./... && CGO_ENABLED=0 go vet ./... && go test ./... && cd ../../../../examples/server-recorder && go vet ./... && cd ../server-music-bot-go && go vet ./... && cd ../server-backend-go && go vet ./..."
   },
   "engines": {
     "node": ">=20"

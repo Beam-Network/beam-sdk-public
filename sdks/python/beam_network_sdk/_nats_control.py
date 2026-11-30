@@ -6,12 +6,15 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import random
+import re
 import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -20,7 +23,12 @@ import msgpack
 import nats
 
 from beam_network_sdk._performance import current as current_performance
-from beam_network_sdk.exceptions import BeamAPIError
+from beam_network_sdk.box import BOX_SESSION_GROUP_ID_METADATA_KEY
+from beam_network_sdk.destination_session import (
+    DESTINATION_SESSION_CAPABILITY,
+    DESTINATION_SESSION_OPERATIONS,
+)
+from beam_network_sdk.exceptions import BeamAPIError, lifecycle_error
 from beam_network_sdk.models import TransferTerminalEvent
 
 SCHEMA_VERSION = "transfer-client-control/v7"
@@ -39,6 +47,15 @@ BEAM_ROUTE_TARGET_PAYLOAD_BYTES = 4 * 1024 * 1024
 _ROUTE_BATCH_AUTH_TOKEN_ESTIMATE_BYTES = 64 * 1024
 # Refresh the lifecycle JWT this long before it expires, matching the TypeScript SDK.
 AUTH_TOKEN_REFRESH_SAFETY_SECONDS = 30
+#: Capabilities this SDK lists in every ``runtime.hello``.
+SDK_RUNTIME_CAPABILITIES = [
+    "integrity-signing/v1",
+    "sdk-performance/v2",
+    DESTINATION_SESSION_CAPABILITY,
+]
+_DESTINATION_SESSION_MAX_PENDING = 32
+_DESTINATION_SESSION_ERROR_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
+_warnings_logger = logging.getLogger("beam_network_sdk.warnings")
 
 
 def build_connection_options(*, nats_url: str, api_key: str, key_prefix: str) -> dict[str, Any]:
@@ -53,6 +70,7 @@ def build_connection_options(*, nats_url: str, api_key: str, key_prefix: str) ->
         "user": key_prefix,
         "password": api_key,
         "name": f"beam-python-sdk-{key_prefix}",
+        "inbox_prefix": f"_INBOX.c.{key_prefix}".encode(),
         "allow_reconnect": True,
         "max_reconnect_attempts": -1,
         "reconnect_time_wait": 1,
@@ -138,6 +156,7 @@ class TransferClientControl:
     _nc: Any | None = field(init=False, default=None)
     _auth_token: str | None = field(init=False, default=None)
     _auth_exp: int = field(init=False, default=0)
+    _auth_client_id: str = field(init=False, default="")
     _connection_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _auth_lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _closed: bool = field(init=False, default=False)
@@ -152,6 +171,7 @@ class TransferClientControl:
     _recovery_requested_epochs: dict[str, tuple[str, str]] = field(init=False, default_factory=dict)
     _route_recovery_signers: dict[str, Any] = field(init=False, default_factory=dict)
     _signer_generations: dict[str, object] = field(init=False, default_factory=dict)
+    _reported_warnings: dict[str, str] = field(init=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.timeout <= 0:
@@ -258,6 +278,131 @@ class TransferClientControl:
             await sub.unsubscribe()
             raise RuntimeError("control closed")
         self._route_recovery_signers[identity] = sub
+
+    async def serve_destination_session(
+        self,
+        transfer_id: str,
+        handler: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]],
+    ) -> None:
+        """Answer BeamCore's destination-session requests for one transfer.
+
+        The request scope must match exactly; the reply echoes it with ``ok`` and either
+        ``result`` or ``error``. ``handler`` gets the group, operation and arguments. Returns
+        once the capability has been offered in ``runtime.hello``, so BeamCore has negotiated
+        it before it sees a session manifest group. Served until
+        :meth:`stop_destination_session` or :meth:`close`.
+        """
+        identity = transfer_id + ":destination_session"
+        generation = object()
+        self._signer_generations[identity] = generation
+        previous = self._route_recovery_signers.pop(identity, None)
+        if previous is not None:
+            await previous.unsubscribe()
+        nc = await self._connection()
+        pending = 0
+
+        async def respond(message: Any) -> None:
+            nonlocal pending
+            request: dict[str, Any] = {}
+
+            async def reply(body: dict[str, Any]) -> None:
+                await message.respond(
+                    json.dumps(
+                        {
+                            "schema_version": SCHEMA_VERSION,
+                            "capability": DESTINATION_SESSION_CAPABILITY,
+                            "environment": self.environment,
+                            "key_prefix": self.key_prefix,
+                            "transfer_id": transfer_id,
+                            "request_id": _text_or_none(request.get("request_id")),
+                            "multipart_group_id": _text_or_none(request.get("multipart_group_id")),
+                            "operation": _text_or_none(request.get("operation")),
+                            **body,
+                        }
+                    ).encode()
+                )
+
+            if pending >= _DESTINATION_SESSION_MAX_PENDING:
+                await reply(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "destination_session_busy",
+                            "message": "too many destination-session requests in flight",
+                        },
+                    }
+                )
+                return
+            pending += 1
+            try:
+                decoded = json.loads(message.data)
+                if not isinstance(decoded, dict):
+                    raise _ScopeMismatch()
+                request = decoded
+                args = request.get("args", {})
+                producer = request.get("producer")
+                if (
+                    request.get("schema_version") != SCHEMA_VERSION
+                    or request.get("capability") != DESTINATION_SESSION_CAPABILITY
+                    or (producer is not None and producer != "transfer-runtime")
+                    or request.get("environment") != self.environment
+                    or request.get("key_prefix") != self.key_prefix
+                    or request.get("transfer_id") != transfer_id
+                    or not isinstance(request.get("request_id"), str)
+                    or not request["request_id"]
+                    or not isinstance(request.get("multipart_group_id"), str)
+                    or not request["multipart_group_id"]
+                    or request.get("operation") not in DESTINATION_SESSION_OPERATIONS
+                    or not isinstance(args, dict)
+                ):
+                    raise _ScopeMismatch()
+                result = await handler(request["multipart_group_id"], request["operation"], args)
+                await reply({"ok": True, "result": result})
+            except Exception as exc:
+                code = getattr(exc, "code", None)
+                await reply(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": code
+                            if isinstance(code, str)
+                            and _DESTINATION_SESSION_ERROR_CODE.fullmatch(code)
+                            else "destination_session_failed",
+                            "message": str(exc)[:500],
+                        },
+                    }
+                )
+            finally:
+                pending -= 1
+
+        subscription = await nc.subscribe(
+            self._route_recovery_sign_subject(transfer_id).removesuffix("route_recovery_sign")
+            + "destination_session",
+            cb=respond,
+            pending_msgs_limit=_DESTINATION_SESSION_MAX_PENDING * 4,
+            pending_bytes_limit=self.max_payload_bytes * 2,
+        )
+        await nc.flush()
+        if self._closed or self._signer_generations.get(identity) is not generation:
+            await subscription.unsubscribe()
+            raise RuntimeError("NATS lifecycle control closed or destination session superseded")
+        self._route_recovery_signers[identity] = subscription
+        shard_id = transfer_shard_id(transfer_id, self.shard_count)
+        with suppress(Exception):
+            await self.request(
+                "runtime.hello",
+                {"capabilities": SDK_RUNTIME_CAPABILITIES},
+                idempotency_key=f"runtime-hello:{shard_id}:integrity",
+                shard_id_override=shard_id,
+            )
+
+    def stop_destination_session(self, transfer_id: str) -> None:
+        """Stop answering destination-session requests for a transfer."""
+        identity = transfer_id + ":destination_session"
+        self._signer_generations.pop(identity, None)
+        subscription = self._route_recovery_signers.pop(identity, None)
+        if subscription is not None:
+            asyncio.create_task(subscription.unsubscribe())
 
     async def serve_route_recovery_signer(
         self,
@@ -395,6 +540,7 @@ class TransferClientControl:
                 reply = await nc.request(subject, data, timeout=self.timeout)
                 decoded = msgpack.unpackb(reply.data, raw=False)
                 self._observe_runtime_epochs(shard_id, decoded)
+                self._report_warnings(decoded.get("warnings"))
                 if decoded.get("ok"):
                     payload_out = decoded.get("payload")
                     if message_type == "runtime.hello" and isinstance(payload_out, dict):
@@ -404,7 +550,6 @@ class TransferClientControl:
                         )
                     return payload_out if isinstance(payload_out, dict) else {}
                 error = decoded.get("error") or {}
-                detail = error.get("message") or error.get("code") or "unknown error"
                 status = int(decoded.get("status") or 500)
                 if (
                     status == 401
@@ -417,7 +562,7 @@ class TransferClientControl:
                             self._auth_token = None
                             self._auth_exp = 0
                     continue
-                api_error = BeamAPIError(status, str(detail), url=subject, body=error)
+                api_error = lifecycle_error(status, error, url=subject)
                 if status not in {408, 425, 429} and status < 500:
                     raise api_error
                 last_error = api_error
@@ -437,6 +582,21 @@ class TransferClientControl:
             await asyncio.sleep(delay)
         assert last_error is not None
         raise last_error
+
+    def _report_warnings(self, warnings: Any) -> None:
+        if not isinstance(warnings, list):
+            return
+        for warning in warnings:
+            if not isinstance(warning, dict):
+                continue
+            code = warning.get("code")
+            message = warning.get("message")
+            if not isinstance(code, str) or not code or not isinstance(message, str) or not message:
+                continue
+            if self._reported_warnings.get(code) == message:
+                continue
+            self._reported_warnings[code] = message
+            _warnings_logger.warning("%s: %s", code, message)
 
     def register_recovery_lease(
         self,
@@ -618,7 +778,7 @@ class TransferClientControl:
                     try:
                         await self.request(
                             "runtime.hello",
-                            {"capabilities": ["integrity-signing/v1", "sdk-performance/v2"]},
+                            {"capabilities": SDK_RUNTIME_CAPABILITIES},
                             idempotency_key=f"runtime-hello:{shard_id}:integrity",
                             shard_id_override=shard_id,
                         )
@@ -682,13 +842,14 @@ class TransferClientControl:
         offset = 0
         while offset < len(routes):
             low, high, accepted = 1, len(routes) - offset, 0
+            count = high
             while low <= high:
-                count = (low + high) // 2
                 if encoded_size(routes[offset : offset + count]) <= target_payload_bytes:
                     accepted = count
                     low = count + 1
                 else:
                     high = count - 1
+                count = (low + high) // 2
             if accepted == 0:
                 size = encoded_size(routes[offset : offset + 1])
                 if size > self.max_payload_bytes:
@@ -757,7 +918,15 @@ class TransferClientControl:
             claims = decode_jwt_payload(token)
             self._auth_token = token
             self._auth_exp = int(claims.get("exp") or 0)
+            self._auth_client_id = str(claims.get("client_id") or "")
             return token
+
+    async def client_id(self) -> str:
+        """The ``client_id`` claim of the SDK auth token: the identity transfer ids are derived under."""
+        await self._auth_token_value()
+        if not self._auth_client_id:
+            raise BeamAPIError(401, "SDK auth token has no client_id", url=self._auth_subject())
+        return self._auth_client_id
 
     def _auth_subject(self) -> str:
         return f"{self.subject_prefix}.{self.environment}.auth.{self.key_prefix}.resolve"
@@ -889,6 +1058,22 @@ def compact_signed_routes(routes: list[Any]) -> dict[str, Any]:
         delivery_index = route.get("delivery_index", metadata.get("delivery_index", route_index))
         if not isinstance(delivery_index, int) or delivery_index < 0:
             raise ValueError("signed route delivery_index must be non-negative")
+        box_session_group_id = metadata.get(BOX_SESSION_GROUP_ID_METADATA_KEY)
+        if isinstance(box_session_group_id, str) and box_session_group_id:
+            # A Box route is its target and its group; the group carries every credential.
+            compact_routes.append(
+                _compact_dict(
+                    {
+                        "source_ref": source_ref,
+                        "destination_id": route["destination_id"],
+                        "delivery_index": delivery_index,
+                        "dest_url": route["dest_url"],
+                        "expires_at": route.get("expires_at"),
+                        "multipart_group_id": box_session_group_id,
+                    }
+                )
+            )
+            continue
         for key in (
             "source_id",
             "destination_id",
@@ -917,6 +1102,17 @@ def compact_signed_routes(routes: list[Any]) -> dict[str, Any]:
             )
         )
     return {"source_chunks": source_chunks, "routes": compact_routes}
+
+
+class _ScopeMismatch(Exception):
+    code = "destination_session_scope_mismatch"
+
+    def __init__(self) -> None:
+        super().__init__("destination-session request scope does not match this transfer")
+
+
+def _text_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _compact_dict(value: dict[str, Any]) -> dict[str, Any]:

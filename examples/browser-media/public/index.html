@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Beam media examples</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <h1>Beam media examples</h1>
+    <p>
+      Three pages, one small backend (<code>server.mjs</code>) that signs media tokens and serves end-to-end encryption
+      keys. Open a page in two tabs with the same session to see both sides.
+    </p>
+    <ul>
+      <li><a href="/call.html">Call</a>: camera, microphone, screen share, E2EE with the customer key provider.</li>
+      <li><a href="/stage.html">Stage</a>: listen, then get promoted to speaker with a publish token.</li>
+      <li><a href="/broadcast.html">Broadcast</a>: the Beam CDN player (LL-HLS, signed segments, edge failover).</li>
+    </ul>
+    <p id="config" class="stats"></p>
+    <script type="module">
+      import { currentUser, loadConfig } from "/common.js";
+      const config = await loadConfig();
+      document.getElementById("config").textContent =
+        `you are ${currentUser()} · directory ${config.directoryUrl || "(not configured)"}`;
+    </script>
+  </body>
+</html>

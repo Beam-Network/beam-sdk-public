@@ -1,86 +1,63 @@
 /**
- * Capture helpers.
+ * `@beam-network/web-sdk/media`: calls, stages and broadcasts with media tokens
+ * from your backend (docs/web-sdk/media.md).
  *
- * Thin wrappers over `getUserMedia`/`getDisplayMedia` that exist for two
- * reasons: they turn the browser's permission errors into Beam's error model,
- * and they mean a developer publishing a camera never has to leave the SDK.
+ * Public names, mirrored by the mobile and server SDKs: `connect`, `Call`,
+ * `Stage`, `Player`, `customerKeyProvider`, `gatewayKeyProvider`,
+ * `mlsKeyProvider`, `BeamMediaError`.
  */
 
-import { BeamError, BeamUnsupportedError } from "../core/errors/index.js";
+export { connect } from "./connect.js";
+export type { ConnectOptions, MediaSession } from "./connect.js";
+export { Call } from "./call.js";
+export type { CallOptions } from "./call.js";
+export { Stage } from "./stage.js";
+export type { StageOptions } from "./stage.js";
+export { Player, protectedPlaybackSupported } from "../player/player.js";
+export type { PlayerEvents, PlayerOptions, PlayerState, Rendition } from "../player/player.js";
+export type { HlsConstructor } from "../player/hls.js";
+export type { LiveCatchUpMode, LiveWindow, PlayerLiveState } from "../player/live.js";
+export { RealtimeSession } from "./rtc/session.js";
+export { RemoteTrack } from "./rtc/remote-track.js";
 
-function requireMediaDevices(): MediaDevices {
-  const devices = globalThis.navigator?.mediaDevices;
-  if (!devices) {
-    throw new BeamUnsupportedError(
-      "navigator.mediaDevices is unavailable. Capture needs a secure context (HTTPS or localhost).",
-    );
-  }
-  return devices;
-}
+export { customerKeyProvider, gatewayKeyProvider, mlsKeyProvider } from "./e2ee/keys.js";
+export type { KeyProvider, KeyRequest, MediaKeys, MlsGroupKeySource, MlsKeyProviderOptions } from "./e2ee/keys.js";
+export { memberMediaAccess } from "./member.js";
+export type { MemberMediaAccess } from "./member.js";
+export { e2eeSupport } from "./e2ee/controller.js";
+export type { E2eeMode, E2eeOptions } from "./e2ee/controller.js";
 
-/**
- * `getUserMedia` errors are `DOMException`s whose `name` is the only reliable
- * discriminator; the messages are browser-specific. Mapping them here means an
- * application can branch on Beam's codes instead.
- */
-function toBeamMediaError(error: unknown, what: string): BeamError {
-  const name = error instanceof Error ? error.name : "";
-  switch (name) {
-    case "NotAllowedError":
-    case "SecurityError":
-      return new BeamError(`Permission to capture ${what} was denied.`, {
-        code: "permission_denied",
-        retryable: false,
-        cause: error,
-      });
-    case "NotFoundError":
-    case "OverconstrainedError":
-      return new BeamError(`No ${what} device matched the requested constraints.`, {
-        code: "not_found",
-        retryable: false,
-        cause: error,
-      });
-    case "NotReadableError":
-      return new BeamError(`The ${what} device is already in use by another application.`, {
-        code: "conflict",
-        retryable: false,
-        cause: error,
-      });
-    default:
-      return new BeamError(`Could not capture ${what}.`, { code: "internal", retryable: false, cause: error });
-  }
-}
+export { BeamMediaError, isMediaError } from "./errors.js";
+export type { KnownMediaErrorCode, MediaErrorCode } from "./errors.js";
+export type { TokenRequestReason, TokenSource } from "./token.js";
+export { SDK_VERSION } from "./version.js";
 
-/** Camera and microphone. */
-export async function camera(constraints: MediaStreamConstraints = { audio: true, video: true }): Promise<MediaStream> {
-  try {
-    return await requireMediaDevices().getUserMedia(constraints);
-  } catch (error) {
-    throw toBeamMediaError(error, "camera or microphone");
-  }
-}
+export type {
+  ActiveSpeaker,
+  CloseReason,
+  DeliveryProfile,
+  Participant,
+  ParticipantActivity,
+  ParticipantKind,
+  ParticipantLeftReason,
+  ParticipantRole,
+  ProtectionMode,
+  PublishCameraOptions,
+  PublishMicrophoneOptions,
+  PublishMusicOptions,
+  PublishScreenOptions,
+  RealtimeEvents,
+  RealtimeOptions,
+  SessionState,
+  SubscribeOptions,
+  TrackCodec,
+  TrackInfo,
+  TrackKind,
+  TrackLayer,
+  TrackSource,
+  VideoSize,
+} from "./types.js";
 
-/** Microphone only. */
-export async function microphone(constraints: MediaTrackConstraints | boolean = true): Promise<MediaStream> {
-  return camera({ audio: constraints, video: false });
-}
+export { PARTICIPANT_ACTIVITIES_MAX, PARTICIPANT_ACTIVITIES, PARTICIPANT_KINDS } from "./rtc/bots.js";
 
-/** Screen, window, or tab, with audio when the browser and user allow it. */
-export async function screen(options: DisplayMediaStreamOptions = { video: true, audio: true }): Promise<MediaStream> {
-  const devices = requireMediaDevices();
-  if (typeof devices.getDisplayMedia !== "function") {
-    throw new BeamUnsupportedError("This browser does not support screen capture.");
-  }
-  try {
-    return await devices.getDisplayMedia(options);
-  } catch (error) {
-    throw toBeamMediaError(error, "screen");
-  }
-}
-
-/** Stops every track. Without this the camera light stays on after `leave()`. */
-export function stopStream(stream: MediaStream | undefined): void {
-  for (const track of stream?.getTracks() ?? []) track.stop();
-}
-
-export const media = { camera, microphone, screen, stopStream };
+export { camera, media, microphone, screen, stopStream } from "./capture.js";

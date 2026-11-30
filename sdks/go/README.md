@@ -269,3 +269,92 @@ gauges report the highest limit reached. Optional `source_renewals` counts sourc
 grants recreated in later preparation generations. A bounded 16 KiB history tracks
 131,072 chunk indices; the counter is omitted after takeover or beyond that bound.
 It does not include separate recovery-control signing operations.
+
+## Media
+
+`github.com/Beam-Network/beam-sdk-public/sdks/go/media` is the server SDK of Beam media
+(https://docs.b1m.ai/docs/media):
+
+```go
+signer, _ := media.NewSigner(media.SignerOptions{ProjectID: projectID, KeyID: "k-1", PrivateKey: key})
+token, _, err := signer.Mint(media.MintOptions{Session: sessionID, Role: media.RolePublish, Identity: userID})
+
+client, _ := media.NewClient(media.ClientOptions{APIKey: os.Getenv("BEAM_API_KEY")})
+session, err := client.CreateSession(ctx, media.CreateSessionRequest{ProjectID: projectID, DeliveryProfile: "stage"})
+
+http.Handle("/webhooks/beam", media.WebhookHandler([]string{secret}, handle))
+http.Handle("/media/keys", media.KeyHandler(media.KeyHandlerOptions{Issuer: issuer, ProjectID: projectID, Keys: keys}))
+```
+
+`Client` covers every Media API route (`Join` needs `DirectoryURL`); `VerifyWebhook` checks
+Standard Webhooks signatures and decodes the typed event data; `KeyIssuer` serves
+`beam-media-keys/v1` documents with a unique sender pair per document. Its `Counters` store is
+required (shared and durable; `UnsafeInMemory` allows the in-process one for a single process);
+if the counter state is ever lost, move every session to a new epoch.
+A broadcast without a GPU sets `Ladder: media.SourceLadderRequest()` (`ladder: "source"`): the
+publisher's H.264 video is copied as one rendition `source` (keyframe at least every 2 s; other
+sources end with the `ingest.disconnected` reason `source_incompatible`). A zero
+`media.LadderRequest` fails to encode (`media.ErrLadderRequest`); leave `Ladder` nil for the
+default ladder.
+Stream keys: `WaitIngestReady` (session key) and `WaitChannelIngestReady` (channel key) poll until
+`Ingest.Ready`; a key that cannot become ready by waiting (revoked, session ended, or a channel
+with no open session) ends the wait at once with an `*media.IngestInactiveError` and its `Reason`,
+a wait that runs out is `ingest_not_ready`. Session key URLs name the ingest Worker's host (nil
+until the ingest is placed, changed on re-placement). A broadcast channel keeps one set of URLs:
+
+```go
+standby := true
+channel, err := client.CreateChannel(ctx, media.CreateChannelRequest{ProjectID: projectID, Name: "Main stage",
+	IngestStandby: &standby, Template: &media.ChannelTemplateRequest{IdleEndS: &week}})
+key, err := client.CreateChannelStreamKey(ctx, channel.ID, media.StreamKeyRequest{})
+// key.Key once; key.Ingest: stable WHIP (Core redirects), RTMP and SRT URLs; RTMPS stays on the
+// current ingest Worker's host. Without standby, OpenChannelSession opens a session for RTMP/SRT.
+```
+
+`IngestStandby` keeps a session open with its ingest placed (`409 channel_standby_limit` beyond
+the project's cap; `MediaChannel.StandbyError` when Core could not open it). RTMP, RTMPS and SRT
+hand the key to the ingest Worker, which may be rented from a third party: prefer WHIP on untrusted
+networks and rotate channel keys (`RotateChannelStreamKey`).
+The contract code is a vendored copy of the Beam media contracts in `internal/mediacontracts`,
+checked by `go test ./internal/mediacontracts/ -run TestMediaContractVectors`.
+
+Server-side participants (bots, recorders, AI voice agents) are the separate module
+`github.com/Beam-Network/beam-sdk-public/sdks/go/media/participant` (Pion WebRTC, Go 1.24): join
+with a token, receive encoded frames or PCM/I420 (cgo codecs in `participant/codec/opus` and
+`participant/codec/vp8`, libopus and libvpx), subscribe by identity, publish Opus/VP8 or raw
+media, SFrame in e2ee sessions (each encryptor with its own track number), reconnects as spec 8.6
+(ICE restart with PATCH and the same token first, then a new join that skips a failed node for a
+minute; a failed publication recovers on its own, re-joining without its failed node, and
+`Handlers.OnPublicationFailed` fires when it cannot) and QoE beacons. A restart counts only once
+the connection is connected again. Examples: `examples/server-backend-go`,
+`examples/server-recorder`, `examples/server-music-bot-go`.
+
+Music publications (S64): `AudioOptions{Source: "music", Channels: 2, Encoder: &music}` with
+`music := participant.MusicEncoderOptions(0)` offers stereo Opus (`stereo=1;sprop-stereo=1`, no DTX)
+and encodes with `opus.NewEncoderWithOptions` (application audio, 96–128 kbit/s); voice tracks
+keep the VoIP encoder defaults and offer `media.OpusFmtpVoice`; WHEP receive slots offer
+`media.OpusFmtpWHEPSlot` (`stereo=1`) so any slot can carry music in stereo.
+`Participant.SetActivities` sends `set_activities` (S65; origin `sfu` only, at most one accepted
+change per `media.SetActivitiesMinIntervalMS`, else `rate_limited`), and participants carry
+`Kind` and `Activities` (S63, S65; `participant.IsBot`).
+
+The bot kit is the separate module `github.com/Beam-Network/beam-sdk-public/sdks/go/media/bot`
+(pure Go; raw audio takes the cgo codecs as `bot.Codecs`), with the same bricks and names as the
+Python kit: `runtime` (settings, token sources including the kit's own token with
+`kind: "bot"` — `BEAM_BOT_KIND`, default `bot`, `human` for deployments whose nodes predate S63;
+a bot token connects to the origin `sfu` only — the `Bot` lifecycle with leave-when-alone, max duration, SIGTERM, health),
+`audio_in` (per-speaker PCM, `listen`, the audio slots it needs up to 32 for any token kind,
+resampling, local mix), `segmentation` (utterances, partial speech, timeline), `audio_out`
+(profiles `voice` and `music`, mixer with per-source volume, ducking, players, barge-in),
+`sources` (file, HTTP, HLS, RTMP through an ffmpeg subprocess), `ai` (OpenAI-compatible
+streaming STT, chat with tools, TTS over `net/http`), `turns`, `text_out` (transcript,
+captions, summary, signed delivery with retries), `control` (commands `play`, `pause`,
+`resume`, `skip`, `volume`, `say`, `leave`, `mute_participant`, `kick`, signed like Media API
+webhooks, or polling), `capture` (rolling buffers, Ogg/WAV/IVF, PUT upload) and `consent`
+(activities, declared again on every new event channel, paced to one change per second and sent
+again after `rate_limited`; fails closed: a refused `recording` or `transcribing` makes the bot
+leave unless `Consent.AllowForbidden`, and capture pauses while the set is not declared). The bot protocol shared with the Python kit (command and poll
+messages, delivery events, settings) is described in [`docs/media-bots.md`](../../docs/media-bots.md).
+URL sources are checked by `HostPolicy` (private addresses refused by default,
+`BEAM_BOT_SOURCE_ALLOW_HOSTS`, `BEAM_BOT_SOURCE_DENY_HOSTS`, `BEAM_BOT_SOURCE_ALLOW_PRIVATE`).
+See the package documentation (`go doc`) for each brick.

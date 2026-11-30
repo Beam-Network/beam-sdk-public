@@ -69,6 +69,7 @@ class ResumeProviderTransferTests(unittest.IsolatedAsyncioTestCase):
                 destinations=[r2_destination()],
                 ownership=ownership,
                 on_prepared=on_prepared,
+                billing_parent="workflow.run:run_1",
             )
             self.assertEqual(prepared.transfer_id, TRANSFER_ID)
             self.assertEqual(begins_at_prepared, [0])
@@ -89,6 +90,8 @@ class ResumeProviderTransferTests(unittest.IsolatedAsyncioTestCase):
             )
             prepares = self.calls(control, "transfer.prepare")
             self.assertEqual(len(prepares), 2)
+            self.assertEqual(prepares[0]["payload"]["billing_parent"], "workflow.run:run_1")
+            self.assertNotIn("billing_parent", prepares[1]["payload"])
             for call in prepares:
                 self.assertRegex(
                     call["idempotency_key"], rf"^transfer:{TRANSFER_ID}:prepare:resume:[0-9a-f-]{{36}}$"

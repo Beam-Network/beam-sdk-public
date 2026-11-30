@@ -305,6 +305,9 @@ test("a provider transfer sends the Hub part size as provider_part_size and reje
   const client = new BeamClient({ apiKey: "b1m_test", natsUrl: "nats://127.0.0.1:4222" });
   const calls = [];
   client.control = {
+    async clientId() {
+      return "11111111-1111-4111-8111-111111111111";
+    },
     async request(messageType, payload) {
       calls.push({ messageType, payload });
       // The part ETag pass reads the source once; let it finish before the plan comes back.

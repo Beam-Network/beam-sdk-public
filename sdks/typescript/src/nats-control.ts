@@ -1,9 +1,15 @@
-import type { IntegrityAuditChallenge } from "./models.js";
+import type { BeamWarning, IntegrityAuditChallenge, RouteStreamManifestGroup } from "./models.js";
+import { BOX_SESSION_GROUP_ID_METADATA_KEY } from "./box.js";
+import {
+  DESTINATION_SESSION_CAPABILITY,
+  DESTINATION_SESSION_OPERATIONS,
+  type DestinationSessionOperation,
+  type DestinationSessionRequest
+} from "./destination-session.js";
 import { currentSdkPerformance } from "./performance.js";
 import { encode, decode } from "@msgpack/msgpack";
 import { connect, type ConnectionOptions, type NatsConnection, type Subscription } from "nats";
 import type {
-  MultipartGroupManifest,
   SignedChunkRoute,
   TransferTerminalEvent,
   TransferTerminalSignalWaiter
@@ -19,6 +25,9 @@ export const BEAM_ROUTE_TARGET_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const ROUTE_BATCH_AUTH_TOKEN_ESTIMATE_BYTES = 64 * 1024;
 const AUTH_TOKEN_REFRESH_SAFETY_SECONDS = 30;
 export const ROUTE_RECOVERY_SIGN_MESSAGE_TYPE = "transfer.route_recovery.sign" as const;
+/** Capabilities this SDK lists in every `runtime.hello`. */
+export const SDK_RUNTIME_CAPABILITIES = ["integrity-signing/v1", "sdk-performance/v2", DESTINATION_SESSION_CAPABILITY];
+const DESTINATION_SESSION_MAX_PENDING = 32;
 
 export interface RouteRecoverySignChunk {
   recovery?: { operation: "upload" | "controls" | "list" | "delete" | "renew"; mode: "staged" | "direct"; attempt_id: string; object_key?: string; etag?: string; continuation_token?: string };
@@ -139,7 +148,7 @@ export interface RouteStreamManifestPayload {
   route_generation_id: string;
   stream_id: string;
   manifest_batch_id: string;
-  groups: MultipartGroupManifest[];
+  groups: RouteStreamManifestGroup[];
 }
 
 type NatsTlsOptions = NonNullable<ConnectionOptions["tls"]> & {
@@ -157,6 +166,7 @@ export function buildConnectionOptions(options: {
     user: options.keyPrefix,
     pass: options.apiKey,
     name: `beam-sdk-${options.keyPrefix}`,
+    inboxPrefix: `_INBOX.c.${options.keyPrefix}`,
     reconnect: true,
     maxReconnectAttempts: -1,
     reconnectTimeWait: 1_000,
@@ -185,6 +195,7 @@ export interface TransferControlOptions {
   transferRuntimeShardCount?: number;
   requestTimeoutMs?: number;
   maxPayloadBytes?: number;
+  onWarning?: (warning: BeamWarning) => void | Promise<void>;
 }
 
 interface AuthResolveResponse {
@@ -211,6 +222,7 @@ interface TransferClientReplyEnvelope<T> {
   status: number;
   payload?: T;
   error?: { code: string; message: string; detail?: unknown };
+  warnings?: unknown;
   runtime_epoch: string;
   transport_epoch: string;
 }
@@ -237,11 +249,98 @@ interface RuntimeHello {
   ready: boolean;
 }
 
-class LifecycleRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+export class LifecycleRequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code: string | null = null,
+    readonly detail: unknown = undefined
+  ) {
     super(message);
     this.name = "LifecycleRequestError";
   }
+}
+
+export class InsufficientCreditsError extends LifecycleRequestError {
+  readonly creditsRequired: number | null;
+  readonly creditsAvailable: number | null;
+  readonly reason: string | null;
+
+  constructor(status: number, message: string, detail?: unknown) {
+    super(status, message, "insufficient_credits", detail);
+    this.name = "InsufficientCreditsError";
+    const fields = detailRecord(detail);
+    this.creditsRequired = finiteNumberOrNull(fields.credits_required);
+    this.creditsAvailable = finiteNumberOrNull(fields.credits_available);
+    this.reason = typeof fields.reason === "string" && fields.reason ? fields.reason : null;
+  }
+}
+
+export class BillingAccountNotLinkedError extends LifecycleRequestError {
+  constructor(status: number, message: string, detail?: unknown) {
+    super(status, message, "billing_account_not_linked", detail);
+    this.name = "BillingAccountNotLinkedError";
+  }
+}
+
+export class ApiKeyInvalidError extends LifecycleRequestError {
+  constructor(status: number, message: string, detail?: unknown) {
+    super(status, message, "api_key_invalid", detail);
+    this.name = "ApiKeyInvalidError";
+  }
+}
+
+export class PermissionRequiredError extends LifecycleRequestError {
+  readonly permission: string | null;
+
+  constructor(status: number, message: string, detail?: unknown) {
+    super(status, message, "permission_required", detail);
+    this.name = "PermissionRequiredError";
+    const permission = detailRecord(detail).permission;
+    this.permission = typeof permission === "string" && permission ? permission : null;
+  }
+}
+
+function detailRecord(detail: unknown): Record<string, unknown> {
+  return detail && typeof detail === "object" && !Array.isArray(detail) ? detail as Record<string, unknown> : {};
+}
+
+function finiteNumberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function lifecycleRequestError(
+  status: number,
+  error: { code?: unknown; message?: unknown; detail?: unknown } | undefined
+): LifecycleRequestError {
+  const code = typeof error?.code === "string" && error.code ? error.code : null;
+  const message = typeof error?.message === "string" && error.message ? error.message : code ?? `status ${status}`;
+  switch (code) {
+    case "insufficient_credits":
+      return new InsufficientCreditsError(status, message, error?.detail);
+    case "billing_account_not_linked":
+      return new BillingAccountNotLinkedError(status, message, error?.detail);
+    case "api_key_invalid":
+      return new ApiKeyInvalidError(status, message, error?.detail);
+    case "permission_required":
+      return new PermissionRequiredError(status, message, error?.detail);
+    default:
+      return new LifecycleRequestError(
+        status,
+        `Beam lifecycle request failed with ${status}: ${JSON.stringify(error ?? {})}`,
+        code,
+        error?.detail
+      );
+  }
+}
+
+function parseWarning(value: unknown): BeamWarning | null {
+  const record = detailRecord(value);
+  if (typeof record.code !== "string" || !record.code || typeof record.message !== "string" || !record.message) return null;
+  const detail = detailRecord(record.detail);
+  return Object.keys(detail).length > 0
+    ? { code: record.code, message: record.message, detail }
+    : { code: record.code, message: record.message };
 }
 
 export class BeamTransferControl {
@@ -258,6 +357,7 @@ export class BeamTransferControl {
   private closed = false;
   private authToken: string | null = null;
   private authTokenExpiresAt = 0;
+  private authClientId = "";
   private authResolvePromise: Promise<string> | null = null;
   private readonly terminalWaitCancellations = new Set<() => void>();
   private readonly routeRecoverySignerCancellations = new Set<() => void>();
@@ -269,8 +369,11 @@ export class BeamTransferControl {
   private readonly runtimeEpochs = new Map<number, { runtimeEpoch: string; transportEpoch: string }>();
   private readonly runtimeCapabilities = new Map<number, { until: number; capabilities: string[] }>();
   private helloTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly onWarning: TransferControlOptions["onWarning"];
+  private readonly reportedWarnings = new Map<string, string>();
 
   constructor(options: TransferControlOptions) {
+    this.onWarning = options.onWarning;
     this.apiKey = options.apiKey;
     this.keyPrefix = options.apiKey.slice(0, 12);
     this.environment = options.environment ?? "prod";
@@ -341,6 +444,82 @@ export class BeamTransferControl {
     const stop = () => { if (!active) return; active = false; subscription.unsubscribe(); this.routeRecoverySignerCancellations.delete(stop); };
     this.routeRecoverySignerCancellations.add(stop);
     void this.pollRuntimeHello(transferShardId(transferId, this.shardCount));
+    return stop;
+  }
+
+  /**
+   * Answers BeamCore's destination-session requests for one transfer until `stop` is called.
+   * The request scope must match exactly; the reply echoes it with `ok` and either `result` or
+   * `error`. Resolves once the capability has been offered in `runtime.hello`, so BeamCore has
+   * negotiated it before it sees a session manifest group.
+   */
+  async serveDestinationSession(
+    transferId: string,
+    handler: (request: DestinationSessionRequest) => Promise<unknown>
+  ): Promise<() => void> {
+    const nc = await this.connection();
+    const subject = this.routeRecoverySignSubject(transferId).replace(/route_recovery_sign$/, "destination_session");
+    let active = true;
+    let pending = 0;
+    const subscription = nc.subscribe(subject, { callback: (error, message) => {
+      if (!active || error || !message.reply) return;
+      void (async () => {
+        let request: Record<string, unknown> = {};
+        const reply = (body: Record<string, unknown>) => {
+          if (!active) return;
+          message.respond(new TextEncoder().encode(JSON.stringify({
+            schema_version: TRANSFER_CLIENT_CONTROL_SCHEMA_VERSION,
+            capability: DESTINATION_SESSION_CAPABILITY,
+            environment: this.environment,
+            key_prefix: this.keyPrefix,
+            transfer_id: transferId,
+            request_id: typeof request.request_id === "string" ? request.request_id : null,
+            multipart_group_id: typeof request.multipart_group_id === "string" ? request.multipart_group_id : null,
+            operation: typeof request.operation === "string" ? request.operation : null,
+            ...body
+          })));
+        };
+        if (pending >= DESTINATION_SESSION_MAX_PENDING) {
+          reply({ ok: false, error: { code: "destination_session_busy", message: "too many destination-session requests in flight" } });
+          return;
+        }
+        pending += 1;
+        try {
+          const parsed: unknown = JSON.parse(new TextDecoder().decode(message.data));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ScopeMismatch();
+          request = parsed as Record<string, unknown>;
+          const args = request.args ?? {};
+          if (
+            request.schema_version !== TRANSFER_CLIENT_CONTROL_SCHEMA_VERSION
+            || request.capability !== DESTINATION_SESSION_CAPABILITY
+            || (request.producer !== undefined && request.producer !== "transfer-runtime")
+            || request.environment !== this.environment
+            || request.key_prefix !== this.keyPrefix
+            || request.transfer_id !== transferId
+            || typeof request.request_id !== "string" || !request.request_id
+            || typeof request.multipart_group_id !== "string" || !request.multipart_group_id
+            || !DESTINATION_SESSION_OPERATIONS.includes(request.operation as DestinationSessionOperation)
+            || !args || typeof args !== "object" || Array.isArray(args)
+          ) {
+            throw new ScopeMismatch();
+          }
+          const result = await handler({
+            multipart_group_id: request.multipart_group_id,
+            operation: request.operation as DestinationSessionOperation,
+            args: args as Record<string, unknown>
+          });
+          reply({ ok: true, result });
+        } catch (failure) {
+          reply({ ok: false, error: destinationSessionError(failure) });
+        } finally {
+          pending -= 1;
+        }
+      })();
+    }});
+    await nc.flush();
+    const stop = () => { if (!active) return; active = false; subscription.unsubscribe(); this.routeRecoverySignerCancellations.delete(stop); };
+    this.routeRecoverySignerCancellations.add(stop);
+    await this.pollRuntimeHello(transferShardId(transferId, this.shardCount));
     return stop;
   }
 
@@ -486,9 +665,9 @@ export class BeamTransferControl {
         const response = await nc.request(subject, bytes, { timeout: this.requestTimeoutMs });
         const decoded = decode(response.data) as TransferClientReplyEnvelope<T>;
         this.observeRuntimeEpoch(shardId, decoded.runtime_epoch, decoded.transport_epoch);
+        this.reportWarnings(decoded.warnings);
         if (decoded.ok) return (decoded.payload ?? {}) as T;
-        const body = JSON.stringify(decoded.error ?? {});
-        const error = new LifecycleRequestError(decoded.status, `Beam lifecycle request failed with ${decoded.status}: ${body}`);
+        const error = lifecycleRequestError(decoded.status, decoded.error);
         if (isExpiredAuthTokenReply(decoded) && attempt + 1 < LIFECYCLE_REQUEST_MAX_ATTEMPTS) {
           this.authToken = null;
           this.authTokenExpiresAt = 0;
@@ -623,12 +802,13 @@ export class BeamTransferControl {
 	  let low = 1;
 	  let high = routes.length - offset;
 	  let accepted = 0;
+	  let count = high;
 	  while (low <= high) {
-		const count = Math.floor((low + high) / 2);
 		if (encodedBytes(routes.slice(offset, offset + count)) <= targetPayloadBytes) {
 		  accepted = count;
 		  low = count + 1;
 		} else high = count - 1;
+		count = Math.floor((low + high) / 2);
 	  }
 	  if (accepted === 0) {
 		const bytes = encodedBytes(routes.slice(offset, offset + 1));
@@ -687,7 +867,7 @@ export class BeamTransferControl {
   private async pollRuntimeHello(shardId: number): Promise<void> {
     try {
       try {
-        const hello = await this.request<RuntimeHello>("runtime.hello", { capabilities: ["integrity-signing/v1", "sdk-performance/v2"] }, { idempotencyKey: `runtime:hello:${shardId}:integrity-signing`, shardId });
+        const hello = await this.request<RuntimeHello>("runtime.hello", { capabilities: SDK_RUNTIME_CAPABILITIES }, { idempotencyKey: `runtime:hello:${shardId}:integrity-signing`, shardId });
         this.runtimeCapabilities.set(shardId, { until: Date.now() + 15_000, capabilities: hello.capabilities ?? [] });
       } catch {
         await this.request<RuntimeHello>("runtime.hello", {}, { idempotencyKey: `runtime:hello:${shardId}`, shardId });
@@ -783,6 +963,24 @@ export class BeamTransferControl {
     return operation;
   }
 
+  /** The `client_id` claim of the SDK auth token: the identity transfer ids are derived under. */
+  async clientId(): Promise<string> {
+    await this.resolveAuthToken();
+    if (!this.authClientId) throw new Error("Beam SDK auth token has no client_id");
+    return this.authClientId;
+  }
+
+  private reportWarnings(warnings: unknown): void {
+    const onWarning = this.onWarning;
+    if (!onWarning || !Array.isArray(warnings)) return;
+    for (const entry of warnings) {
+      const warning = parseWarning(entry);
+      if (!warning || this.reportedWarnings.get(warning.code) === warning.message) continue;
+      this.reportedWarnings.set(warning.code, warning.message);
+      void Promise.resolve().then(() => onWarning(warning)).catch(() => {});
+    }
+  }
+
   private async resolveAuthToken(): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     if (this.authToken && this.authTokenExpiresAt - AUTH_TOKEN_REFRESH_SAFETY_SECONDS > now) return this.authToken;
@@ -809,6 +1007,7 @@ export class BeamTransferControl {
         const claims = decodeJwtPayload<SdkAuthTokenClaims>(parsed.token);
         this.authToken = parsed.token;
         this.authTokenExpiresAt = claims.exp;
+        this.authClientId = claims.client_id;
         return parsed.token;
       } catch (error) {
         if (!isRetryableLifecycleError(error) || attempt + 1 >= LIFECYCLE_REQUEST_MAX_ATTEMPTS) {
@@ -924,6 +1123,19 @@ export function compactSignedRoutes(routes: SignedChunkRoute[]): CompactSignedRo
     }
     const metadata = { ...(route.metadata ?? {}) };
     const deliveryIndex = route.delivery_index ?? nonNegativeInteger(metadata.delivery_index) ?? routeIndex;
+    const boxSessionGroupId = metadata[BOX_SESSION_GROUP_ID_METADATA_KEY];
+    if (typeof boxSessionGroupId === "string" && boxSessionGroupId) {
+      // A Box route is its target and its group; the group carries every credential.
+      compactRoutes.push(compact({
+        source_ref: sourceRef,
+        destination_id: route.destination_id,
+        delivery_index: deliveryIndex,
+        dest_url: route.dest_url,
+        expires_at: route.expires_at,
+        multipart_group_id: boxSessionGroupId
+      }) as CompactSignedRouteBatch["routes"][number]);
+      continue;
+    }
     for (const key of ROUTE_IDENTITY_METADATA_KEYS) delete metadata[key];
     const multipartGroupId = typeof metadata.multipart_group_id === "string"
       ? metadata.multipart_group_id
@@ -1008,6 +1220,8 @@ export function isRetryableLifecycleError(error: unknown): boolean {
   if (error instanceof LifecycleRequestError) return isRetryableLifecycleStatus(error.status);
   const record = error && typeof error === "object" ? error as Record<string, unknown> : null;
   const code = typeof record?.code === "string" ? record.code : "";
+  // The NATS client reports no responders with this code and message.
+  if (code === "503") return true;
   const message = error instanceof Error ? error.message : String(error);
   const combined = `${code} ${message}`.toLowerCase();
   return [
@@ -1056,4 +1270,21 @@ async function stableRequestId(identity: string): Promise<string> {
     digest = new Uint8Array(createHash("sha256").update(bytes).digest());
   }
   return `idempotent-${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+class ScopeMismatch extends Error {
+  readonly code = "destination_session_scope_mismatch";
+
+  constructor() {
+    super("destination-session request scope does not match this transfer");
+  }
+}
+
+/** The reply error of a failed operation: its code when it has one, and a bounded message. */
+function destinationSessionError(failure: unknown): { code: string; message: string } {
+  const code = failure && typeof failure === "object" ? (failure as { code?: unknown }).code : undefined;
+  return {
+    code: typeof code === "string" && /^[a-z0-9_]{1,64}$/.test(code) ? code : "destination_session_failed",
+    message: (failure instanceof Error ? failure.message : String(failure)).slice(0, 500)
+  };
 }
