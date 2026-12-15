@@ -142,6 +142,81 @@ class BotShapeTests(unittest.TestCase):
         self.assertTrue(WEBHOOK_DATA["participant.joined"]({**joined, "kind": "bot"}))
         self.assertFalse(WEBHOOK_DATA["participant.joined"]({**joined, "kind": "agent"}))
 
+    def test_session_ended_webhook_reasons(self) -> None:
+        from beam_network_sdk.media.webhook import WebhookError, sign_webhook, verify_media_webhook
+
+        secret = "whsec_mGwJ96AVFwQHM8xyYs4SE79k6NYKyesqfiCOT7XkmmM="
+        event_id = "evt_01hz8k3m4n5p6q7r8s9t0v1w2z"
+        now = 1798761600
+
+        def deliver(reason: str) -> bytes:
+            body = json.dumps(
+                {
+                    "id": event_id,
+                    "type": "session.ended",
+                    "created_at": "2027-01-01T00:00:00Z",
+                    "project_id": "mprj_test0000000000000000000000",
+                    "data": {
+                        "session_id": "msn_test0000000000000000000000",
+                        "ended_at": "2027-01-01T00:00:00Z",
+                        "reason": reason,
+                    },
+                }
+            ).encode("utf-8")
+            headers = {
+                "webhook-id": event_id,
+                "webhook-timestamp": str(now),
+                "webhook-signature": sign_webhook(secret, event_id, now, body),
+            }
+            return verify_media_webhook(secret, headers, body, now).data["reason"]
+
+        for reason in ("deleted", "idle", "project_deleted", "credits_exhausted"):
+            with self.subTest(reason=reason):
+                self.assertEqual(deliver(reason), reason)
+        with self.assertRaises(WebhookError) as refused:
+            deliver("expired")
+        self.assertEqual(refused.exception.code, "body")
+
+    def test_recording_deleted_webhook(self) -> None:
+        from beam_network_sdk.media.webhook import WebhookError, sign_webhook, verify_media_webhook
+
+        secret = "whsec_mGwJ96AVFwQHM8xyYs4SE79k6NYKyesqfiCOT7XkmmM="
+        event_id = "evt_01hz8k3m4n5p6q7r8s9t0v1w2z"
+        now = 1798761600
+        deleted = {
+            "session_id": "msn_test0000000000000000000000",
+            "recording_id": "mrec_test0000000000000000000000",
+        }
+
+        def deliver(event_type: str, data: dict[str, object]) -> dict[str, object]:
+            body = json.dumps(
+                {
+                    "id": event_id,
+                    "type": event_type,
+                    "created_at": "2027-01-01T00:00:00Z",
+                    "project_id": "mprj_test0000000000000000000000",
+                    "data": data,
+                }
+            ).encode("utf-8")
+            headers = {
+                "webhook-id": event_id,
+                "webhook-timestamp": str(now),
+                "webhook-signature": sign_webhook(secret, event_id, now, body),
+            }
+            event = verify_media_webhook(secret, headers, body, now)
+            self.assertEqual(event.type, event_type)
+            return event.data
+
+        self.assertEqual(deliver("recording.deleted", deleted), deleted)
+        for event_type, data in (
+            ("recording.deleted", {**deleted, "reason": "purged"}),
+            ("recording.purged", deleted),
+        ):
+            with self.subTest(event_type=event_type, data=data):
+                with self.assertRaises(WebhookError) as refused:
+                    deliver(event_type, data)
+                self.assertEqual(refused.exception.code, "body")
+
 
 class TrackStateTests(unittest.TestCase):
     def test_participant_applies_track_state(self) -> None:

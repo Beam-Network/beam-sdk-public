@@ -27,6 +27,7 @@ import type { Directory, JoinEndpoint } from "../directory.js";
 import { BeaconReporter } from "../beacons.js";
 import type { BeaconSample } from "../beacons.js";
 import { E2eeController } from "../e2ee/controller.js";
+import { RecordingKeyGate, RecordingKeySealer } from "../e2ee/recording-keys.js";
 import { BeamMediaError, isMediaError } from "../errors.js";
 import { sleep } from "../http.js";
 import { RtcReceipts, grantForToken } from "../receipts.js";
@@ -247,6 +248,8 @@ export abstract class RealtimeSession implements Emitter<RealtimeEvents>, Remote
   readonly #retiring = new Set<SubscriberConnection>();
   /** Publishers a node closed for their receipts (S68), being opened again. */
   readonly #refused = new Set<PublisherConnection>();
+  /** Decides, for every join, whether key epochs may be sealed to its recording key (S85): pinned or approved only. */
+  readonly #recordingKeys: RecordingKeyGate;
 
   protected constructor(init: SessionInit) {
     this.#events = new EventEmitter<RealtimeEvents>((error, event) =>
@@ -259,6 +262,11 @@ export abstract class RealtimeSession implements Emitter<RealtimeEvents>, Remote
     this.logger = init.logger;
     this.#fetch = init.fetch;
     this.#receipts = init.receipts;
+    this.#recordingKeys = new RecordingKeyGate({
+      options: init.options.e2ee?.recording,
+      logger: init.logger.child("recording-keys"),
+      onRefused: (refused) => this.emit("e2ee.recording_key_refused", refused),
+    });
     this.#beacons = new BeaconReporter({
       fetch: init.fetch,
       logger: init.logger,
@@ -638,11 +646,13 @@ export abstract class RealtimeSession implements Emitter<RealtimeEvents>, Remote
         `The session takes its keys from \`${protection.key_provider}\`, the SDK was given a \`${options.keyProvider.keyProvider}\` provider.`,
       );
     }
+    const sealer = await this.#approvedSealer(this.#join);
     this.#e2ee = new E2eeController({
       options,
       sessionId: this.#join.session_id,
       tokens: this.tokens,
       logger: this.logger,
+      ...(sealer ? { sealer } : {}),
       onErrors: (errors) => {
         for (const [code, count] of Object.entries(errors)) {
           this.#beacons.countError(qoeSFrameCode(code), count);
@@ -651,6 +661,40 @@ export abstract class RealtimeSession implements Emitter<RealtimeEvents>, Remote
       },
     });
     await this.#e2ee.start(this.#abort.signal);
+  }
+
+  /**
+   * The only way to a `RecordingKeySealer`: a publisher of a recorded `e2ee` session (its join carries
+   * `recording_key`) seals its key epochs to that key only when the app pinned or approved it (S85). Undefined when
+   * the join has no recording key or the gate refused it.
+   */
+  async #approvedSealer(join: JoinResponse): Promise<RecordingKeySealer | undefined> {
+    const recordingKey = join.recording_key;
+    if (!recordingKey) return undefined;
+    if (!(await this.#recordingKeys.allows(join.session_id, recordingKey))) return undefined;
+    return new RecordingKeySealer({
+      sessionId: join.session_id,
+      recordingKey,
+      tokens: this.tokens,
+      fetch: this.#fetch,
+      logger: this.logger.child("recording-keys"),
+    });
+  }
+
+  /**
+   * A later join (a re-join, a stage promotion) may be the first to carry `recording_key`: the controller starts
+   * sealing once the gate allows that key. A controller that seals already keeps the key it was allowed.
+   */
+  async #sealForJoin(join: JoinResponse): Promise<void> {
+    const e2ee = this.#e2ee;
+    if (!e2ee || e2ee.sealing || !join.recording_key) return;
+    const sealer = await this.#approvedSealer(join);
+    if (!sealer) return;
+    if (this.#closed || this.#e2ee !== e2ee) {
+      sealer.close();
+      return;
+    }
+    await e2ee.startSealing(sealer);
   }
 
   // ---- Internals: connections ----
@@ -1645,6 +1689,7 @@ export abstract class RealtimeSession implements Emitter<RealtimeEvents>, Remote
     }
     if (previous) void previous.close().finally(() => this.#retiring.delete(previous));
     this.#startBeacons();
+    this.#startSealingFor(join);
     // Publishers keep their tracks; a new WHIP resource on the (possibly new) origin carries them.
     for (const [group, publisher] of [...this.#publishers]) {
       if (!this.canPublish) {
@@ -1808,6 +1853,13 @@ export abstract class RealtimeSession implements Emitter<RealtimeEvents>, Remote
     this.#join = join;
     this.#excluded.observe(join.topology_epoch);
     this.#startBeacons();
+    // A listener promoted in a recorded e2ee stage: only its publish join carries the recording key, so its
+    // controller, made at the listener's join, starts sealing now, if the app pinned or approved that key.
+    this.#startSealingFor(join);
+  }
+
+  #startSealingFor(join: JoinResponse): void {
+    void this.#sealForJoin(join).catch((error) => this.logger.warn("recording key sealing failed", error));
   }
 }
 

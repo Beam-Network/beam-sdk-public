@@ -123,11 +123,16 @@ const (
 	BucketMaxPlaylistBytes      = 8_388_608  // master.m3u8, <rendition>/playlist.m3u8
 	BucketMaxManifestPageBytes  = 1_048_576  // <rendition>/manifest-<k>.json
 	BucketMaxRecordingFileBytes = 65_536     // recording.json
+	BucketMaxSFrameChunkBytes   = 8_388_608  // tracks/<track_id>/c<n>.sfr (S85): closes at 4 MiB, plus the frame that crossed it
+	BucketMaxTimelinePageBytes  = 1_048_576  // timeline/t<n>.json (S85)
+	BucketMaxIndexPageBytes     = 1_048_576  // index-<k>.json (S85)
 )
 
 var (
 	segmentObjectPattern  = regexp.MustCompile(`^seg_[0-9]{1,20}\.m4s$`)
 	manifestObjectPattern = regexp.MustCompile(`^manifest-[0-9]{1,6}\.json$`)
+	chunkObjectPattern    = regexp.MustCompile(`/tracks/t_[A-Za-z0-9_-]{1,40}/c(0|[1-9][0-9]{0,8})\.sfr$`)
+	timelineObjectPattern = regexp.MustCompile(`/timeline/t(0|[1-9][0-9]{0,8})\.json$`)
 )
 
 // BucketObjectMaxBytes is the size bound of a recording object by its name; false for a key a
@@ -145,6 +150,12 @@ func BucketObjectMaxBytes(key string) (int64, bool) {
 		return BucketMaxManifestPageBytes, true
 	case name == "recording.json":
 		return BucketMaxRecordingFileBytes, true
+	case chunkObjectPattern.MatchString(key):
+		return BucketMaxSFrameChunkBytes, true
+	case timelineObjectPattern.MatchString(key):
+		return BucketMaxTimelinePageBytes, true
+	case RecordIndexURIPattern.MatchString(name):
+		return BucketMaxIndexPageBytes, true
 	}
 	return 0, false
 }

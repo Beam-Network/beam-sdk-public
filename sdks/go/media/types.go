@@ -62,15 +62,18 @@ type (
 	MediaSession      = mc.MediaSession
 	SessionProtection = mc.SessionProtection
 	RecordingSettings = mc.RecordingSettings
-	StreamKey         = mc.StreamKey
-	IngestURLs        = mc.IngestURLs
-	Recording         = mc.Recording
-	WebhookEndpoint   = mc.WebhookEndpoint
-	UsageRow          = mc.UsageRow
-	MediaLiveView     = mc.MediaLiveView
-	ContentKey        = mc.ContentKey
-	ClearKeyRequest   = mc.ClearKeyRequest
-	ClearKeyResponse  = mc.ClearKeyResponse
+	// SessionRecordingSettings is a session resource's recording: PublicKey and RecordingKeyID (S85) are set exactly for a
+	// recorded e2ee session.
+	SessionRecordingSettings = mc.SessionRecordingSettings
+	StreamKey                = mc.StreamKey
+	IngestURLs               = mc.IngestURLs
+	Recording                = mc.Recording
+	WebhookEndpoint          = mc.WebhookEndpoint
+	UsageRow                 = mc.UsageRow
+	MediaLiveView            = mc.MediaLiveView
+	ContentKey               = mc.ContentKey
+	ClearKeyRequest          = mc.ClearKeyRequest
+	ClearKeyResponse         = mc.ClearKeyResponse
 
 	// Room media (spec 9.8): settings of a channel, and the member and playback token routes
 	// (Client names one of the member's clients: identity member:<member_id>/<client>).
@@ -98,6 +101,7 @@ type (
 	RecordingStartedData   = mc.RecordingStartedData
 	RecordingReadyData     = mc.RecordingReadyData
 	RecordingFailedData    = mc.RecordingFailedData
+	RecordingDeletedData   = mc.RecordingDeletedData
 
 	SFrameSender   = mc.SFrameSender
 	SFrameReceiver = mc.SFrameReceiver
@@ -221,7 +225,8 @@ var (
 	SourceLadder = mc.SourceLadder
 	// IsSourceLadder reports whether a ladder copies the publisher's video (passthrough).
 	IsSourceLadder = mc.IsSourceLadder
-	// LadderNeedsEncoder reports whether a ladder encodes video (a GPU transcode).
+	// LadderNeedsEncoder reports whether a ladder's transcode needs a GPU encoder (NVENC): it
+	// encodes video and is not a CPU ladder (S75: at most two H.264 renditions of at most 720p30).
 	LadderNeedsEncoder = mc.LadderNeedsEncoder
 	// EncodedRenditions counts the renditions billed as transcode rendition minutes (spec 14).
 	EncodedRenditions     = mc.EncodedRenditions

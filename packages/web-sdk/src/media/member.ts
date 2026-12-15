@@ -16,6 +16,7 @@ import type { WebAgent } from "../web-agent/client.js";
 import type { AgentMediaAccess, AgentSubscription } from "../web-agent/types.js";
 import type { E2eeOptions } from "./e2ee/controller.js";
 import { gatewayKeyProvider } from "./e2ee/keys.js";
+import type { E2eeRecordingOptions } from "./e2ee/recording-keys.js";
 import type { TokenSource } from "./token.js";
 
 export interface MemberMediaAccess {
@@ -40,6 +41,11 @@ export async function memberMediaAccess(
      * Web Agent advertising `room-media-direct/v1`.
      */
     clientId?: string;
+    /**
+     * A recorded E2EE channel (S85): the recording key this member may seal its key epochs to, as
+     * `e2ee.recording` (`expectedKey` or `approve`). Without it, no key epoch is sealed.
+     */
+    recording?: E2eeRecordingOptions;
     signal?: AbortSignal;
   } = {},
 ): Promise<MemberMediaAccess> {
@@ -72,6 +78,7 @@ export async function memberMediaAccess(
               return agent.mediaKeys(subscription);
             },
           }),
+          ...(options.recording ? { recording: options.recording } : {}),
         }
       : undefined;
   return { token, directoryUrl: first.directoryUrl, options: e2ee ? { e2ee } : {}, access: first };

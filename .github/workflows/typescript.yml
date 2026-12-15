@@ -5,11 +5,13 @@ on:
     branches: [main, dev]
     paths:
       - "sdks/typescript/**"
+      - "specs/agent-api/**"
       - "package.json"
       - ".github/workflows/typescript.yml"
   pull_request:
     paths:
       - "sdks/typescript/**"
+      - "specs/agent-api/**"
       - "package.json"
       - ".github/workflows/typescript.yml"
 

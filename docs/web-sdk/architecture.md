@@ -140,7 +140,8 @@ packages/web-sdk/           @beam-network/web-sdk         browser, zero runtime 
   src/core/                 auth, transport, events, errors, retry, logger
   src/media/                calls and stages: directory, WHIP/WHEP, events, SFrame E2EE (media.md)
   src/media/contracts/      vendored media contracts (never edited here)
-  src/player/               broadcast player: hls.js Beam loader, integrity, failover
+  src/player/               broadcast player: hls.js Beam loader, integrity, failover, app clips around recordings
+  src/player/record/        E2EE recording player: verified CDN reads, unsealing, SFrame, WebCodecs, canvas, WebM
   src/transfers/            create, watch, cancel
   src/global.ts             script-tag build (window.Beam)
 

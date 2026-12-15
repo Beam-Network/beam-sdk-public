@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.9.0
+
+### Added
+
+- `agentapi`: the client of the local Beam agent's Agent API (Rooms, local API 14), generated
+  from `specs/agent-api/openapi.json`: one type per schema and one `Client` method per operation
+  (161), over the agent's Unix socket or, with an app token, its loopback app listener only.
+  Experimental operations check their capability in `GET /v1/status` first; changes carry an
+  `Idempotency-Key`; errors are typed by the agent's code; NDJSON streams (`Stream`), room streams
+  and port connections (`RoomStream`) and inbox downloads (`ObjectDownload`); helpers `Publish`,
+  `PublishBytes`, `Listen`, `History`, `HistoryPages`, `Request` and `ConnectWithInvitation`.
+
+## 0.8.1
+
+### Added
+
+- `media`: end-to-end encrypted recordings (media contracts S85).
+  `RecordingRequest.PublicKey` names the X25519 recording key of a recorded `e2ee` session on
+  create; `SessionRecordingSettings` is a session resource's recording, with `PublicKey` and
+  `RecordingKeyID` set for such a session; `Recording` carries `Format` (`hls` or `sframe`) and,
+  for `sframe`, its `PublicKey` and `RecordingKeyID`.
+
+### Fixed
+
+- `media`: `ListRecordings` and `GetRecording` accept recordings with `PurgedAt` (`purged_at`):
+  when Beam purged a deleted recording's files from its store, nil until then. 0.8.0 refuses
+  every recording that carries it (`invalid_response`).
+- `media`: `VerifyWebhook` and `WebhookHandler` accept `recording.deleted`, decoded as
+  `*RecordingDeletedData`, sent once a deleted recording's files are purged.
+- `sdks/go/media/participant` (`v0.1.0`) requires this module at `v0.8.1`, and
+  `sdks/go/media/bot` (`v0.1.0`) requires it and `media/participant v0.1.0`, so `go get`
+  resolves both outside this repository. They required `v0.0.0`, which only their in-repository
+  `replace` lines could satisfy.
+
+### Changed
+
+- `media`: `LadderNeedsEncoder` is false for a CPU ladder: at most two H.264 video renditions of
+  at most 1280×720 and 30 fps, which Beam encodes without a GPU.
+
 ## 0.8.0
 
 First release of the media packages: `media` in this module, and the modules

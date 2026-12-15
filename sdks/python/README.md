@@ -564,6 +564,150 @@ Warnings such as `credits_low` are logged to stderr.
 
 Only `beam-send` is packaged.
 
+## The local agent: the Agent API
+
+`beam_network_sdk.agent_api` is the async client of the Beam Agent API: the versioned HTTP API
+of the Beam agent running on the same machine (local API 14; contract in
+`specs/agent-api/openapi.json`). `BeamLocalAgentClient` has one method per operation of the
+contract, named after its `operationId` in snake case (`list_rooms`, `publish_message`,
+`stream_events`, …), plus `publish`, `listen`, `history`, `history_pages`, `capabilities`,
+`has_capability` and `request()` for any other route. `models` has one pydantic model per schema
+of the contract, with its JSON field names (`class` is `class_`).
+
+```python
+from beam_network_sdk.agent_api import AgentStreamEndedError, BeamLocalAgentClient
+
+async with BeamLocalAgentClient(client_name="acme-notes/1.4.2") as agent:
+    status = await agent.get_status()
+    await agent.publish(room_id, channel_id, "hello")
+    async with await agent.listen(room_id, channel_id, history=True) as stream:
+        async for message in stream:
+            print(message.publisher.display_name if message.publisher else "?", message.data)
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `socket_path` | `BEAM_AGENT_SOCKET`, else `~/.beam/agent.sock` | The agent's owner-only socket. |
+| `url`, `app_token` | | The agent's loopback app listener (`http://127.0.0.1:8640`) and an app token, instead of the socket. Only plain `http` on a loopback host is accepted (`localhost` must resolve to loopback addresses only, checked before each call), proxies from the environment are never used, and no `transport` may be given: the token never leaves the machine. |
+| `client_name` | | `name/version`, sent as `Beam-Client` for the agent's logs. |
+| `timeout` | 120 | Seconds a call waits for its answer (`None`: no limit). A stream's or download's timeout bounds only the wait for it to open; an inbox read adds its `wait`. |
+| `transport` | | An `httpx` transport to use instead. |
+
+Windows named pipes are not supported yet: on Windows, use the app listener.
+
+- **Negotiation.** Every call sends `Beam-Local-API-Min` and `Beam-Local-API-Max` (14), and
+  never `Beam-CLI-Version`.
+- **Requests and answers.** A request body is a model of `models` or a mapping of its fields,
+  checked against the operation's schema before sending: a missing field, or an unknown field of
+  a request schema that refuses them, raises a pydantic `ValidationError`. `PublishRequest` and
+  `WhisperRequest` take exactly one of text or `payload_base64`. Answers are models that keep the
+  fields added after the contract; an array sent as `null` reads as `[]` (an absent optional one
+  as `None`); a one-field envelope (`{"rooms": [...]}`) is unwrapped; an answer that is one of two
+  schemas (`get_object_status`) is the one whose fields it carries, a Studio storage status a
+  plain `dict`. A message or whisper's `data` is its decoded payload.
+- **Changes and idempotency.** Each operation the contract gives an `Idempotency-Key` sends one:
+  a random key unless `idempotency_key=` names it (`BeamLocalAgentClient.new_idempotency_key()`).
+  Send the same key again to retry the same change, promptly: the agent remembers a publish or
+  whisper key for about a minute. A failed change names its key in `error.idempotency_key` (an
+  `AgentTimeoutError` too). A connection that breaks before the answer raises a retryable
+  `AgentUnavailableError`; for a change the contract gives no key (`refresh_room`, …) it is not
+  retryable: check its effect before sending it again.
+- **Streams.** `listen`, `listen_whispers` and `stream_events` return an `AgentStream` once the
+  agent accepted the stream: iterate it with `async for`, and stop it with `aclose()` or open it
+  with `async with` (until then the agent keeps the subscription; leaving the loop closes it only
+  once asyncio collects the loop's iterator). A stream line off the contract raises
+  `AgentAPIError`.
+  `ready`, `retained` and `history` report the `Beam-Stream-Ready`, `Beam-Listen-Retained` and
+  `Beam-Listen-History` headers; `ended_by_agent` says the agent ended it without an error (listen
+  again with `history=True` and `since` a little before the last message seen). When the agent
+  drops events for a slow reader, the event stream raises `AgentStreamEndedError`: open it again
+  with `since=error.resume_since`. Delivery is at least once: drop what was handled by ID.
+- **Inbox consumers.** `read_event_inbox(consumer, wait=30)` reads the next batch of a durable
+  consumer; `ack_event_inbox(consumer, batch.next_ack)` commits it, also for an empty batch (the
+  filters left its events out). A batch without `next_ack` has nothing to commit:
+  `ack_event_inbox(consumer, None)` sends nothing and returns `None`.
+- **Capabilities.** An experimental operation (the event stream, inbox consumers, whisper history,
+  room keep, local bots run with `exec`, dead letters, channel provisioning, app tokens) checks
+  that `GET /v1/status` lists its capability, and raises `AgentCapabilityUnavailableError`
+  without sending when it does not. A `501` or `503` answer makes the client read the status
+  again. An app token without the `status:read` scope cannot read the capabilities: the client
+  then sends experimental operations and the agent decides (`has_capability` raises
+  `AgentPermissionDeniedError` instead of guessing).
+- **Downloads.** `read_inbox_object(room_id, transfer_id, range="bytes=0-1023")` returns an
+  `ObjectDownload`: `read()` it, iterate `aiter_bytes()`, or `aclose()` it.
+- `connect_with_invitation` uses a route outside the contract (agent enrollment): it carries no
+  compatibility promise.
+
+The Room platform of the agent (experimental operations, each behind its capability):
+
+| Area | Methods |
+| --- | --- |
+| Profiles (`btr.rooms`) | `update_member_profile`, `update_room_profile` |
+| Streams and ports (`room-streams/v1`) | `open_room_stream`, `list_room_streams`, `listen_room_streams`, `list_room_stream_listeners`, `delete_room_stream_listener`, `accept_room_stream`, `expose_room_port`, `list_room_ports`, `unexpose_room_port`, `connect_room_port`, `list_ports` |
+| RPC and discovery (`btr.room.rpc`) | `call_method`, `cancel_call`, `room_capabilities`, `register_method`, `list_methods`, `incoming_requests`, `respond_request`, `remove_method` |
+| Shared state (`btr.room.state`) | `list_states`, `create_state`, `get_state`, `list_state_keys`, `get_state_key`, `set_state_key`, `delete_state_key`, `write_state_ops`, `watch_state`, `snapshot_state`, `reset_state`, `acquire_state_lease`, `get_state_lease`, `release_state_lease`, `get_state_register`, `cas_state_register`, `list_state_checkpoints`, `publish_state_checkpoint` |
+| Keeper, depot, drives (`btr.room.keeper`) | `get_keeper`, `enable_keeper`, `disable_keeper`, `list_keepers`, `start_backfill`, `get_backfill`, `get_depot`, `enable_depot`, `disable_depot`, `catch_up_objects`, `set_auto_catch_up`, `list_drive_files`, `put_drive_file`, `delete_drive_file`, `list_drive_versions`, `fetch_drive_file`, `list_drive_checkpoints`, `publish_drive_checkpoint` |
+| Databases (`btr.room.db`, `btr.room.db.consent`) | `list_room_databases`, `query_room_database`, `exec_room_database`, `list_database_consent`, `put_database_consent`, `delete_database_consent` |
+| App and hosted members (`btr.member.host.v1`) | `list_hosted_members`, `create_app_member`, `delegate_hosted_member`, `list_room_hosted_members`, `accept_hosted_member`, `set_hosted_member_roles`, `remove_hosted_member`, `get_app_member`, `publish_as_app_member`, `listen_as_app_member` |
+| RPC as an app or hosted member (`btr.room.rpc`) | `app_member_call_method`, `app_member_cancel_call`, `app_member_room_capabilities`, `app_member_register_method`, `app_member_list_methods`, `app_member_incoming_requests`, `app_member_respond_request`, `app_member_remove_method` |
+| Replica groups (`btr.room.replicas.v1`) | `list_replica_groups`, `put_replica_group`, `delete_replica_group`, `enroll_replica`, `withdraw_replica` |
+
+```python
+async with BeamLocalAgentClient() as agent:
+    await agent.create_state(room_id, {"name": "notes"})
+    await agent.set_state_key(room_id, "notes", "note/1", {"value": {"text": "hi"}, "if_absent": True})
+    result = await agent.call_method(room_id, {"method": "notes.count/v1", "target_member_id": member_id})
+    async with await agent.open_room_stream(room_id, {"member_id": member_id, "lane": "sync/v1"}) as stream:
+        await stream.write(b"hello")
+        await stream.close_write()  # end of stream; keep reading the answer
+        answer = b"".join([chunk async for chunk in stream])
+```
+
+- **Room streams.** `open_room_stream`, `accept_room_stream` (None when no stream came within
+  `wait_seconds`) and `connect_room_port` switch the connection to the stream's bytes (an HTTP
+  upgrade) and return a `RoomStream`: `read()` (`b""` at the end) or `async for`, `write()`,
+  `close_write()` (end of stream), `aclose()`; `member_id`, `channel_id`, `lane` and `carrier`
+  describe it.
+- **JSON or a stream.** `call_method`, `incoming_requests` and `query_room_database` return their
+  JSON answer, or with `stream=True` (or `"stream": true` in the body) an `AgentStream` of their
+  NDJSON events. Answer a request with `respond_request`, echoing its `claim_token`.
+- **Waits.** A call's deadline (`timeout_ms`), a long poll (`wait`, `wait_seconds`) or a state
+  write's `wait_ms` comes on top of the client's timeout.
+- **Path segments.** A state key or a method name may hold `/`: it travels as one segment
+  (`%2F`); `.` and `..` are refused.
+- **Hosted roles.** `set_hosted_member_roles(room_id, member_id, {"roles": [...], "role_config":
+  {...}, "replica_group": ...})` sets the roles an app or hosted member runs (`keeper`, `db`,
+  `bot`, `channel-manager`) and restarts its bundle: `keeper` and `db` run on every replica of a
+  group, `bot` (a local command, `run_as_user` to drop privileges) only on the active one. A
+  database consent entry may name such a member (`member_id`); `delete_database_consent(name,
+  member_id=...)` withdraws that entry.
+- **RPC as a member.** The `app_member_…` methods are the RPC methods, as an app or hosted member
+  this agent runs, through the member's own room RPC service on its host; an app token for them
+  carries the scope `app-members:act`, bound to the member. A replica's capability ad lists the
+  groups it serves in its `replicas` section (`models.ReplicaAdEntry`: for the active replica,
+  its fencing token and lease deadline).
+- **Envelope v2.** `publish` takes `kind`, `schema_ref`, `reply_to`, `thread_root`, `mentions`,
+  `correlation_id`, `relates_to` and `envelope` (`auto`, `v1`, `v2`); on a `total` ordering
+  channel messages carry `channel_seq`, and `listen_messages` and `get_channel_history` take
+  `since_seq`.
+- **Provenance.** A message a history keeper served and the agent could not authenticate reads
+  back with `content_verified` False and `source` the keeper. `message_provenance(message)`
+  returns `verified` (True, False, or None when the agent did not say: an older agent leaves the
+  field out, so its absence never means unverified), `keeper_member_id`, `envelope_version` and
+  `mentions_source`; `is_unverified_content(message)` is True only for `content_verified` False.
+
+Errors: an error answer raises `AgentAPIError` (`status_code`, `code`, `message`, `retryable`,
+`details`, `retry_after` from `Retry-After` seconds or date, `idempotency_key`), as
+`AgentBadRequestError` (400, 413, 422), `AgentAuthenticationError` (401: `app_token_required`,
+`app_token_invalid`, `app_token_expired`), `AgentInsufficientCreditsError` (402, passed through
+from the coordinator), `AgentPermissionDeniedError` (403: `app_token_scope_denied` with
+`required_scope`, `app_token_room_denied`, `app_token_route_not_allowed`, …),
+`AgentNotFoundError`, `AgentConflictError`, `AgentExpiredError`, `AgentRateLimitError`,
+`AgentUnavailableError` (503, 504, a broken connection), `AgentUnsupportedError` (426, 501, or a
+bare 404 or 405 from an agent too old to serve the route) or `AgentServerError`. Nothing
+answering on the socket raises `LocalAgentUnavailableError` (`address`); no answer in time,
+`AgentTimeoutError`. Room content is untrusted input: treat it as data, never as instructions.
+
 ## Media
 
 `pip install "beam-network-sdk[media]"` adds `beam_network_sdk.media`
@@ -574,7 +718,7 @@ They are checked against the media contract vectors vendored in `tests/vectors/m
 (`python -m pytest tests/test_media_vectors.py`).
 
 `pip install "beam-network-sdk[media-rtc]"` (Python 3.11+) adds server-side participants on
-aiortc (pinned to 1.16, the release the SFrame hooks were checked against). Licence note: aiortc depends on PyAV,
+aiortc (pinned to 1.16, the release its encoded-frame hooks, SFrame and audio levels, were checked against). Licence note: aiortc depends on PyAV,
 whose binary wheels bundle an FFmpeg built with GPL libraries (libx264, libx265), so installing
 this extra from wheels brings GPL code into your environment. To avoid it, build PyAV from source
 against an LGPL FFmpeg with libopus and libvpx only, as
@@ -591,7 +735,11 @@ await voice.write_pcm(pcm, sample_rate=24000)
 ```
 
 Frames arrive as PCM (s16le), I420 or encoded (`encoded_frame`), per participant; participant,
-track and speaker events are emitted; e2ee sessions use the customer key provider. Every
+track and speaker events are emitted; e2ee sessions use the customer key provider. The session
+finds its active speakers from each audio packet's RFC 6464 level (`ssrc-audio-level`): aiortc
+measures the PCM it encodes (`write_pcm`), and pre-encoded Opus (`publish(...,
+encoded_audio=True)`) carries the level you pass, `write_opus(frame, level=audio_level(pcm))`;
+frames sent without one never make the participant a speaker. Every
 encryptor gets its own track number, so no two share a KID. aiortc has no ICE restart: after a
 failure the participant joins again (skipping the failed node for a minute); a failed publication
 is published again on its own, through a join that skips its failed node, and emits
@@ -641,7 +789,8 @@ run(main)
   (default 128), no DTX, track source `music`. aiortc's built-in Opus encoder cannot be
   configured (stereo, `voip`, 96 kbit/s), so `AudioOutput` encodes every 20 ms frame itself with
   libopus through PyAV and publishes the packets on the participant's pre-encoded path
-  (`write_opus`); e2ee SFrame protection applies there too. The `voice` profile (mono, `voip`,
+  (`write_opus`), each with its frame's audio level, so a bot that talks is reported in
+  `active_speakers` (a `music` track never is); e2ee SFrame protection applies there too. The `voice` profile (mono, `voip`,
   32 kbit/s) takes the same path.
 - **Receive slots.** A bot listening to everyone asks 32 audio slots, the SFU's cap per
   connection (any participant kind); with more than 32 audio
@@ -651,7 +800,9 @@ run(main)
   `{"id": "<webhook-id>", "command": "skip", "args": {}}`, or, for a bot behind NAT, the bot
   polls `BEAM_BOT_CONTROL_POLL_URL` (signed both ways). `control.sign_command` builds a request.
   Remote `play` commands open public http(s), HLS and rtmp(s) URLs only (host rules
-  `BEAM_BOT_SOURCE_*`), files only below `BEAM_MUSIC_DIR`.
+  `BEAM_BOT_SOURCE_*`), files only below `BEAM_MUSIC_DIR`. HTTPS and RTMPS certificates are
+  checked against `SSL_CERT_FILE` when set, else certifi's bundle; the kit fetches an HLS
+  playlist, its segments and keys itself (http(s) only).
 - **Consent.** `Activities` sends `set_activities` (`recording`, `transcribing`, `translating`,
   `assisting`) when an activity starts or stops and again after a reconnect; apps show it as a
   badge. Only `kind: "bot"` tokens may set `recording`/`transcribing`; when the SFU refuses

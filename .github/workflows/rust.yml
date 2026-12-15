@@ -5,10 +5,12 @@ on:
     branches: [main, dev]
     paths:
       - "sdks/rust/**"
+      - "specs/agent-api/**"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "sdks/rust/**"
+      - "specs/agent-api/**"
       - ".github/workflows/rust.yml"
 
 jobs:

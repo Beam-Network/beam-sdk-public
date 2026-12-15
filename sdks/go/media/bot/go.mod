@@ -3,8 +3,8 @@ module github.com/Beam-Network/beam-sdk-public/sdks/go/media/bot
 go 1.24.0
 
 require (
-	github.com/Beam-Network/beam-sdk-public/sdks/go v0.0.0
-	github.com/Beam-Network/beam-sdk-public/sdks/go/media/participant v0.0.0
+	github.com/Beam-Network/beam-sdk-public/sdks/go v0.8.1
+	github.com/Beam-Network/beam-sdk-public/sdks/go/media/participant v0.1.0
 )
 
 require (

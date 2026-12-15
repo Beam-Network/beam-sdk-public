@@ -8,7 +8,9 @@ import { ed25519Sign, ed25519Verify, hmacSha256, sha256 } from "./webcrypto.js";
 export const USAGE_REPORT_SCHEMA = "beam-media-usage/v1";
 export const USAGE_REPORT_V2_SCHEMA = "beam-media-usage/v2";
 export const SEGMENT_MANIFEST_SCHEMA = "beam-segment-manifest/v1";
-export type EnvelopeSchema = typeof USAGE_REPORT_SCHEMA | typeof USAGE_REPORT_V2_SCHEMA | typeof SEGMENT_MANIFEST_SCHEMA;
+/** Index page of an SFrame recording generation (section 9.14, S85), signed by its record node. */
+export const RECORD_INDEX_SCHEMA = "beam-media-record-index/v1";
+export type EnvelopeSchema = typeof USAGE_REPORT_SCHEMA | typeof USAGE_REPORT_V2_SCHEMA | typeof SEGMENT_MANIFEST_SCHEMA | typeof RECORD_INDEX_SCHEMA;
 
 /** {"schema", "payload": B64URL(JSON bytes), "signature": B64URL(Ed25519(schema + "." + payload))}. */
 export interface SignedEnvelope {

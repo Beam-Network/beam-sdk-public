@@ -25,9 +25,11 @@ def chunks(pcm: bytes, rate: int = 16_000, ms: int = 20) -> list[bytes]:
 class FakePublisher:
     def __init__(self) -> None:
         self.packets: list[tuple[bytes, int]] = []
+        self.levels: list[int | None] = []
 
-    def write_opus(self, frame: bytes, duration_ms: int = 20) -> None:
+    def write_opus(self, frame: bytes, duration_ms: int = 20, *, level: int | None = None) -> None:
         self.packets.append((frame, duration_ms))
+        self.levels.append(level)
 
 
 class FakePublication:

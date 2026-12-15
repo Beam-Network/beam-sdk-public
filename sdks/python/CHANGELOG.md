@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.18.0
+
+Additions:
+
+- `beam_network_sdk.agent_api`: `BeamLocalAgentClient`, the async client of the Beam Agent API,
+  the local Beam agent's versioned API (local API 14, contract in `specs/agent-api/openapi.json`),
+  with one method per operation of the contract (161, named after their `operationId` in snake
+  case) and `publish`, `listen`, `history`, `history_pages`, `request()` and
+  `connect_with_invitation` (outside the contract). It reaches the agent over its Unix socket, or
+  with `url` and `app_token` over its loopback app listener (any other host refused, proxies
+  never used). `client_name` is sent as `Beam-Client`; `Beam-Local-API-Min`/`Max` negotiate 14.
+  Windows named pipes are not supported yet.
+- `models`: one pydantic model per schema, generated from the contract
+  (`scripts/agent_api_codegen.py`); `AGENT_API_OPERATIONS`, `AGENT_API_VERSION`,
+  `AGENT_API_CONTRACT_VERSION`.
+- `AgentStream` for the NDJSON streams (`listen_messages`, `listen_whispers`, `stream_events`),
+  `ObjectDownload` for inbox objects.
+- Experimental operations check their capability in `GET /v1/status` first and raise
+  `AgentCapabilityUnavailableError` without sending. With an app token that lacks `status:read`,
+  they are sent and the agent decides.
+- Errors by code: `AgentAPIError` and `AgentBadRequestError`, `AgentAuthenticationError`,
+  `AgentPermissionDeniedError` (`required_scope`), `AgentNotFoundError`, `AgentConflictError`,
+  `AgentExpiredError`, `AgentInsufficientCreditsError`, `AgentRateLimitError`, `AgentUnavailableError`, `AgentUnsupportedError`,
+  `AgentServerError`, `AgentStreamEndedError` (`resume_since`); `LocalAgentUnavailableError`
+  and `AgentTimeoutError`. A failed change carries its `idempotency_key`.
+- The Room platform of the agent (contract synced from the agent's Room platform, 161
+  operations, all new ones experimental): profiles; app streams and port forwarding
+  (`open_room_stream`, `accept_room_stream` and `connect_room_port` return a `RoomStream` over
+  the upgraded connection: `read`, `write`, `close_write`, `aclose`); RPC between members,
+  capabilities and discovery (`call_method`, `incoming_requests`, `respond_request`, …); shared
+  state, leases, registers and checkpoints; history keeper, backfill, depot, objects catch-up
+  and drives; databases and their consent (`delete_database_consent` takes `member_id`); app and
+  hosted members, with their roles (`set_hosted_member_roles`: `keeper`, `db`, `bot`, replica
+  group) and RPC as the member (`app_member_call_method`, `app_member_incoming_requests`,
+  `app_member_respond_request`, …); replica groups, which capability ads list in their
+  `replicas` section (`models.ReplicaAdEntry`).
+  `call_method`, `incoming_requests` and `query_room_database` return their JSON answer, or with
+  `stream=True` an `AgentStream` of their NDJSON events. A call's deadline, a long poll or a
+  state write's `wait_ms` comes on top of the timeout. A state key or a method name travels as
+  one path segment (`/` as `%2F`).
+- Envelope v2: `publish` takes `kind`, `schema_ref`, `reply_to`, `thread_root`, `mentions`,
+  `correlation_id`, `relates_to` and `envelope`; `listen_messages` and `get_channel_history`
+  take `since_seq` on a `total` ordering channel.
+- `message_provenance()` and `is_unverified_content()` read a delivered message's
+  `content_verified` and `source` (a history keeper). `content_verified` is optional when read
+  (None when absent): an older agent leaves it out, and its absence never reads as unverified.
+- `AgentApiOperation` gains `upgrade` and `stream_line`; `AGENT_API_STREAM_LINE_TYPES` maps the
+  operations that stream on request to their line model.
+
+## 0.17.2
+
+Fixes:
+
+- `verify_media_webhook` accepts `recording.deleted`, sent once a deleted recording's files are
+  purged from its store.
+- Bot kit: `MediaSource` plays HTTPS and HLS sources on Debian and Ubuntu. The FFmpeg in PyAV's
+  wheels looked for CA certificates only where Red Hat keeps them, so every HTTPS certificate
+  failed. HTTPS and RTMPS sources are now checked against `SSL_CERT_FILE` when set, else
+  certifi's bundle (`certifi` joins the `media-bot` extra). The kit fetches an HLS playlist, its
+  segments and its keys itself, over http(s) only, decrypting AES-128 segments.
+- Bot kit: a bot that talks is reported in `active_speakers` (Beam Media highlights it, other
+  bots duck their music under it). `AudioOutput` sends pre-encoded Opus, which aiortc sent
+  without the RFC 6464 audio level the SFU detects speakers from. `AudioPublisher.write_opus`
+  takes `level=` (new `audio_level(pcm)`, as the Go kit's `AudioLevel`), and `AudioOutput` sends
+  each frame's level.
+
+## 0.17.1
+
+Fixes:
+
+- `verify_media_webhook` accepts `session.ended` with reason `credits_exhausted`, sent when
+  Beam ends a session because its payer's credit no longer covers its media spend.
+
 ## 0.17.0
 
 Additions:

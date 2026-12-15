@@ -22,6 +22,9 @@ const (
 	UsageReportSchema     = "beam-media-usage/v1"
 	UsageReportV2Schema   = "beam-media-usage/v2"
 	SegmentManifestSchema = "beam-segment-manifest/v1"
+	// RecordIndexSchema is the index page of an SFrame recording generation (section 9.14, S85),
+	// signed by its record node.
+	RecordIndexSchema = "beam-media-record-index/v1"
 )
 
 var ErrEnvelope = errors.New("mediacontracts: invalid signed envelope")

@@ -105,14 +105,19 @@ A `play` command comes from outside the bot, so its location goes through a poli
 - Unless `BEAM_BOT_SOURCE_ALLOW_PRIVATE=true`, the host must resolve only to public addresses:
   loopback, private (RFC 1918, `fc00::/7`), shared (100.64/10, RFC 6598), link-local (including
   `169.254.169.254`) and unspecified addresses are `forbidden` (no request forgery towards the
-  bot's network). Only the URL in the command is checked: FFmpeg resolves the name again when
-  it opens it (DNS rebinding), follows HTTP redirects and fetches HLS segments from the hosts the
-  playlist names, none of which is checked again. Set `BEAM_BOT_SOURCE_ALLOW_HOSTS` to the hosts
+  bot's network). Only the URL in the command is checked: the source resolves the name again
+  when it opens it (DNS rebinding), follows HTTP redirects and fetches HLS segments from the
+  hosts the playlist names, none of which is checked again. Set `BEAM_BOT_SOURCE_ALLOW_HOSTS` to the hosts
   you trust wherever that matters.
 - `file`: only below the bot's music folder (`BEAM_MUSIC_DIR`; none: no files); `..` and
   symlinks leaving the folder are `forbidden`.
 - FFmpeg is limited to the protocols of the kind (`protocol_whitelist`): `file`;
   `http,https,tcp,tls,crypto`; plus `hls` for HLS; `rtmp,rtmps,tcp,tls`.
+- Certificates of `https` and `rtmps` sources are checked. The Python kit checks them against
+  `SSL_CERT_FILE` when set, else certifi's bundle: the FFmpeg inside PyAV's wheels does not find
+  the system bundle of Debian or Ubuntu. It fetches an HLS playlist, its segments and its keys
+  itself, over `http` and `https` only (an `AES-128` segment is decrypted), because FFmpeg's HLS
+  reader does not pass the bundle on to segments. The Go kit's `ffmpeg` uses the system bundle.
 
 ## Delivery events
 

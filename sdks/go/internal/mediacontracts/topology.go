@@ -39,6 +39,8 @@ const (
 	RolePackage   = "package"
 	RoleShield    = "shield"
 	RoleEdge      = "edge"
+	// RoleRecord stores an e2ee session's SFrame frames as received (S85, section 9.14).
+	RoleRecord = "record"
 )
 
 // Workload profiles of room.media.
@@ -51,13 +53,14 @@ const (
 	ProfileTranscodeV1      = "transcode-v1"
 	ProfilePackageLLHLSV1   = "package-llhls-v1"
 	ProfileEdgeHTTPV1       = "edge-http-v1"
+	ProfileRecordSFrameV1   = "record-sframe-v1"
 )
 
 // RoleProfiles maps a node role to its workload profile.
 var RoleProfiles = map[string]string{
 	RoleSFU: ProfileInteractiveSFUV2, RoleRelay: ProfileRelayV1, RoleIngest: ProfileIngestV1,
 	RoleTranscode: ProfileTranscodeV1, RolePackage: ProfilePackageLLHLSV1, RoleShield: ProfileEdgeHTTPV1,
-	RoleEdge: ProfileEdgeHTTPV1,
+	RoleEdge: ProfileEdgeHTTPV1, RoleRecord: ProfileRecordSFrameV1,
 }
 
 // RoleCapabilities maps a node role to the capability its orchestrator advertises and its
@@ -65,24 +68,26 @@ var RoleProfiles = map[string]string{
 var RoleCapabilities = map[string]string{
 	RoleSFU: "room.media.sfu.v2", RoleRelay: "room.media.relay.v1", RoleIngest: "room.media.ingest.v1",
 	RoleTranscode: "room.media.transcode.v1", RolePackage: "room.media.package.v1",
-	RoleShield: "room.media.shield.v1", RoleEdge: "room.media.edge.v1",
+	RoleShield: "room.media.shield.v1", RoleEdge: "room.media.edge.v1", RoleRecord: "room.media.record.v1",
 }
 
-// WorkerRoles maps a node role to the Worker role an operator enables (capacity reports, PRISM).
+// WorkerRoles maps a node role to the Worker role an operator enables (capacity reports, PRISM). A
+// record node runs on media.package Workers that list the feature media_record (S85): operators
+// enable no new role.
 var WorkerRoles = map[string]string{
 	RoleSFU: "media.sfu", RoleRelay: "media.relay", RoleIngest: "media.ingest", RoleTranscode: "media.transcode",
-	RolePackage: "media.package", RoleShield: "media.shield", RoleEdge: "media.edge",
+	RolePackage: "media.package", RoleShield: "media.shield", RoleEdge: "media.edge", RoleRecord: "media.package",
 }
 
 // RoleEndpointKinds lists the endpoint kinds a node of each role may expose.
 var RoleEndpointKinds = map[string][]string{
 	RoleSFU: {"whip", "whep"}, RoleRelay: {"whep"}, RoleIngest: {"whip", "rtmp", "rtmps", "srt", "pull"},
-	RoleTranscode: {"pull"}, RolePackage: {"hls"}, RoleShield: {"hls"}, RoleEdge: {"hls"},
+	RoleTranscode: {"pull"}, RolePackage: {"hls"}, RoleShield: {"hls"}, RoleEdge: {"hls"}, RoleRecord: {},
 }
 
 // LinkRoles lists the allowed parent role -> child roles.
 var LinkRoles = map[string][]string{
-	RoleSFU: {RoleRelay, RoleTranscode}, RoleRelay: {RoleRelay}, RoleIngest: {RoleTranscode},
+	RoleSFU: {RoleRelay, RoleTranscode, RoleRecord}, RoleRelay: {RoleRelay}, RoleIngest: {RoleTranscode},
 	RoleTranscode: {RolePackage}, RolePackage: {RoleShield, RoleEdge}, RoleShield: {RoleEdge},
 }
 
@@ -599,13 +604,18 @@ func (v *tv) validateTopology(value any) bool {
 	if counts[RolePackage] > 1 {
 		return v.fail("nodes", "at most one package node")
 	}
-	if (counts[RoleTranscode] > 0 || counts[RolePackage] > 0) && ladder == nil {
+	// The vod topology of an SFrame recording (S85) serves ciphertext objects as stored: no ladder, no packaging.
+	sframeVOD := delivery == DeliveryVOD && protection == "e2ee"
+	if sframeVOD && (ladder != nil || packaging != nil) {
+		return v.fail("ladder", "an SFrame recording has no ladder or packaging")
+	}
+	if !sframeVOD && (counts[RoleTranscode] > 0 || counts[RolePackage] > 0) && ladder == nil {
 		return v.fail("ladder", "transcode and package nodes need a ladder")
 	}
 	if ladder != nil && ladder.source && delivery != DeliveryBroadcast && delivery != DeliveryVOD {
 		return v.fail("ladder", "a source ladder is for broadcasts and their recordings")
 	}
-	if counts[RolePackage] > 0 && packaging == nil {
+	if !sframeVOD && counts[RolePackage] > 0 && packaging == nil {
 		return v.fail("packaging", "a package node needs packaging")
 	}
 	if counts[RoleIngest] > 0 && root["ingest"] == nil {
@@ -614,15 +624,17 @@ func (v *tv) validateTopology(value any) bool {
 	if ladder != nil && packaging != nil && packaging.segmentMS%ladder.gopMS != 0 {
 		return v.fail("packaging.segment_ms", "segment_ms must be a multiple of gop_ms")
 	}
-	switch protection {
-	case "e2ee":
-		if counts[RoleIngest]+counts[RoleTranscode]+counts[RolePackage]+counts[RoleShield]+counts[RoleEdge] > 0 {
-			return v.fail("protection.mode", "e2ee sessions have no ingest, transcode, package, shield or edge node")
-		}
-	case "protected":
-		if viewNode == "" && counts[RolePackage] == 0 {
-			return v.fail("protection.mode", "protected needs a package node")
-		}
+	if protection == "e2ee" && !sframeVOD && counts[RoleIngest]+counts[RoleTranscode]+counts[RolePackage]+counts[RoleShield]+counts[RoleEdge] > 0 {
+		return v.fail("protection.mode", "e2ee sessions have no ingest, transcode, package, shield or edge node")
+	}
+	if counts[RoleRecord] > 0 && (protection != "e2ee" || delivery != DeliveryInteractive && delivery != DeliveryStage) {
+		return v.fail("nodes", "a record node is for e2ee interactive and stage sessions")
+	}
+	if counts[RoleRecord] > 1 {
+		return v.fail("nodes", "at most one record node")
+	}
+	if protection == "protected" && viewNode == "" && counts[RolePackage] == 0 {
+		return v.fail("protection.mode", "protected needs a package node")
 	}
 	return true
 }
@@ -780,9 +792,9 @@ func (v *tv) validateNodes(value any) ([]nodeSummary, bool) {
 	if !ok {
 		return nil, false
 	}
-	roles := []string{RoleSFU, RoleRelay, RoleIngest, RoleTranscode, RolePackage, RoleShield, RoleEdge}
+	roles := []string{RoleSFU, RoleRelay, RoleIngest, RoleTranscode, RolePackage, RoleShield, RoleEdge, RoleRecord}
 	profiles := []string{ProfileInteractiveSFUV2, ProfileRelayV1, ProfileIngestV1, ProfileTranscodeV1,
-		ProfilePackageLLHLSV1, ProfileEdgeHTTPV1}
+		ProfilePackageLLHLSV1, ProfileEdgeHTTPV1, ProfileRecordSFrameV1}
 	summaries := make([]nodeSummary, 0, len(list))
 	for index, raw := range list {
 		path := join("nodes", index)
@@ -1239,18 +1251,63 @@ func IsSourceLadder(ladder *TranscodeLadder) bool {
 	return false
 }
 
-// LadderNeedsEncoder reports whether a transcode node of this ladder needs a GPU encoder (NVENC):
-// it encodes at least one video rendition. A source ladder does not (section 10).
-func LadderNeedsEncoder(ladder *TranscodeLadder) bool {
+// CPU ladders (S75): the most a transcode node encodes on the CPU. Every encoded video rendition
+// is H.264 at most 1280x720 (either orientation) and 30 fps, and there are at most two.
+const (
+	CPULadderMaxLongSide        = 1280
+	CPULadderMaxShortSide       = 720
+	CPULadderMaxFPS             = 30
+	CPULadderMaxVideoRenditions = 2
+)
+
+// encodedVideo returns the video renditions a transcode node encodes (all but a passthrough one).
+func encodedVideo(ladder *TranscodeLadder) []VideoRendition {
 	if ladder == nil {
-		return false
+		return nil
 	}
+	var encoded []VideoRendition
 	for _, rendition := range ladder.Video {
 		if !rendition.Passthrough {
-			return true
+			encoded = append(encoded, rendition)
 		}
 	}
-	return false
+	return encoded
+}
+
+// IsCPULadder reports whether a ladder is a CPU ladder (S75): it encodes video, and every encoded
+// video rendition fits the CPU limits above. Its transcode node encodes on the CPU (OpenH264), on
+// any transcode Worker with CPU headroom, and never holds an NVENC session, even on a Worker that
+// has some (section 10).
+func IsCPULadder(ladder *TranscodeLadder) bool {
+	encoded := encodedVideo(ladder)
+	if len(encoded) == 0 || len(encoded) > CPULadderMaxVideoRenditions {
+		return false
+	}
+	for _, rendition := range encoded {
+		long, short := max(rendition.Width, rendition.Height), min(rendition.Width, rendition.Height)
+		if rendition.Codec != "h264" || long > CPULadderMaxLongSide || short > CPULadderMaxShortSide ||
+			rendition.FPSMax > CPULadderMaxFPS {
+			return false
+		}
+	}
+	return true
+}
+
+// LadderNeedsEncoder reports whether a transcode node of this ladder needs a GPU encoder (NVENC):
+// it encodes at least one video rendition and is not a CPU ladder (S75). A source ladder, an
+// audio-only ladder and a CPU ladder do not (section 10).
+func LadderNeedsEncoder(ladder *TranscodeLadder) bool {
+	return len(encodedVideo(ladder)) > 0 && !IsCPULadder(ladder)
+}
+
+// LadderEncoderSessions returns the NVENC sessions a transcode node of this ladder holds (section
+// 10): one per encoded video rendition when the ladder needs an encoder, else 0. Core and
+// orchestrators count capacity with it.
+func LadderEncoderSessions(ladder *TranscodeLadder) int {
+	if !LadderNeedsEncoder(ladder) {
+		return 0
+	}
+	return len(encodedVideo(ladder))
 }
 
 // EncodedRenditions counts the renditions a transcode node encodes, for transcode rendition

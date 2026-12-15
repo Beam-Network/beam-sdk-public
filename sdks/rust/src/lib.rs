@@ -1,5 +1,6 @@
 //! Rust SDK for BEAM transfer creation and management.
 
+pub mod agent_api;
 mod client;
 mod error;
 pub mod huggingface;

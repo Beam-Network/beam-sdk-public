@@ -4,8 +4,9 @@
   (D-B2/S64: stereo, Opus ``audio`` application, 96-128 kbit/s, no DTX, track source ``music``).
 - ``OpusEncoder``: libopus through PyAV. aiortc's built-in encoder is fixed (stereo, ``voip``,
   96 kbit/s, no option), so the kit encodes every 20 ms frame itself and publishes the packets
-  on the participant's pre-encoded Opus path (``write_opus``); SFrame protection (e2ee) still
-  applies on that path.
+  on the participant's pre-encoded Opus path (``write_opus``), each with its audio level so the
+  session sees the bot speak (``active_speakers``); SFrame protection (e2ee) still applies on that
+  path.
 - ``Mixer``: several sources at once with per-source volume, ducking (music inputs lowered while
   someone in the call speaks or the bot talks) and ``cancel`` for barge-in.
 - ``Player``: a queue of sources played one after the other (play, pause, resume, skip).
@@ -44,7 +45,12 @@ from beam_network_sdk.media.bot._pcm import (
     to_float,
     to_s16,
 )
-from beam_network_sdk.media.participant import AudioOptions, AudioPublisher, Participant
+from beam_network_sdk.media.participant import (
+    AudioOptions,
+    AudioPublisher,
+    Participant,
+    audio_level,
+)
 
 logger = logging.getLogger("beam_network_sdk.media.bot.audio_out")
 
@@ -581,11 +587,13 @@ class AudioOutput:
         self._task = asyncio.ensure_future(self._run())
 
     def tick(self) -> int:
-        """Mix, encode and send one 20 ms frame; returns the packets sent."""
-        packets = self.encoder.encode(self.mixer.next_frame())
+        """Mix, encode and send one 20 ms frame with its audio level; returns the packets sent."""
+        pcm = self.mixer.next_frame()
+        level = audio_level(pcm)
+        packets = self.encoder.encode(pcm)
         if self.publisher is not None:
             for packet in packets:
-                self.publisher.write_opus(packet, FRAME_MS)
+                self.publisher.write_opus(packet, FRAME_MS, level=level)
         self.frames_sent += 1
         return len(packets)
 

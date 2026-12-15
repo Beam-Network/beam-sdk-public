@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 
-import { utf8 } from "./encoding.js";
+import { decodeB64url, utf8 } from "./encoding.js";
 import { BROAD_REGIONS, PARTICIPANT_KINDS, TOKEN_ROLES, TRACK_SOURCES, type ParticipantKind } from "./token.js";
 import { validHostname } from "./signed.js";
 import {
@@ -16,6 +16,7 @@ import {
 	ROLE_CAPABILITIES,
 	SOURCE_LADDER_KEYWORD,
 	ed25519KeySchema,
+	x25519KeySchema,
 	endpointSchema,
 	ladderSchema,
 	mediaTopologySchema,
@@ -164,7 +165,8 @@ export const joinClientSchema = z.object({
 
 export const joinRequestSchema = z.object({
 	schema_version: z.literal(JOIN_SCHEMA),
-	transport: z.enum(["rtc", "hls", "auto"]),
+	/** `record` (S85): the objects of an SFrame recording (9.14); `auto` picks it for one. */
+	transport: z.enum(["rtc", "hls", "record", "auto"]),
 	rtt_hints: z.array(z.object({ region, rtt_ms: int(0, 60_000) }).strict()).max(16).optional(),
 	exclude_node_ids: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/)).max(32).optional(),
 	/** The `topology_epoch` of the join response the excluded nodes failed in (S56): ignored once the session's epoch is past it. */
@@ -224,6 +226,22 @@ export const manifestKeySchema = z.object({
 	generation: int(1, RECORDING_MAX_GENERATIONS).optional(),
 }).strict();
 
+/** `recording_key_id` (S85): the first 16 hex digits of SHA-256 of the recording key's 32 bytes (9.14). */
+export const RECORDING_KEY_ID_PATTERN = /^[0-9a-f]{16}$/;
+const recordingKeyId = z.string().regex(RECORDING_KEY_ID_PATTERN);
+/** Epochs of one SFrame recording whose sealed keys Core keeps (S85, 9.14). */
+export const SEALED_KEYS_MAX_EPOCHS = 4_096;
+/** Sealed keys Core keeps per epoch of an SFrame recording, the first from distinct identities (S85, 9.14). */
+export const SEALED_KEYS_PER_EPOCH = 4;
+const b64url32 = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine((value) => decodeB64url(value)?.length === 32, "32 bytes, B64URL");
+/** One sealed key of an SFrame recording (9.14): HPKE `enc` and `ciphertext` (16-byte base key and 16-byte tag), B64URL. */
+export const sealedKeySchema = z.object({
+	epoch: int(),
+	enc: b64url32,
+	ciphertext: b64url32,
+}).strict();
+export type SealedKey = z.infer<typeof sealedKeySchema>;
+
 export const joinResponseSchema = z.object({
 	schema_version: z.literal(JOIN_SCHEMA),
 	session_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
@@ -252,7 +270,38 @@ export const joinResponseSchema = z.object({
 	beacon: z.object({ url: httpsUrl, interval_ms: int(1_000, 600_000) }).strict(),
 	/** Answer to `receipt_key` (S68): the grant to give to nodes and how often to sign; absent when the directory issues none. */
 	receipts: z.object({ grant: receiptGrant, interval_ms: int(5_000, 60_000) }).strict().optional(),
+	/**
+	 * S85: the recording key of a recorded `e2ee` session, for a `publish` or `admin` token. Its SDK seals every key epoch
+	 * it installs to it and posts the result (9.14). Absent otherwise.
+	 */
+	recording_key: z.object({ public_key: x25519KeySchema, recording_key_id: recordingKeyId, url: httpsUrl }).strict().optional(),
+	/**
+	 * S85: the join of an SFrame recording (`transport` `record`, 9.14): edges serving `/v1/rec/<recording_id>/`, the
+	 * record node key of each generation (`generation` set, increasing), the generation count, and every sealed key.
+	 */
+	record: z.object({
+		edges: z.array(joinEndpointSchema).max(8),
+		manifest_keys: z.array(manifestKeySchema).max(MANIFEST_KEYS_MAX),
+		generations: int(1, RECORDING_MAX_GENERATIONS),
+		recording_key_id: recordingKeyId,
+		sealed_keys: z.array(sealedKeySchema).max(SEALED_KEYS_MAX_EPOCHS * SEALED_KEYS_PER_EPOCH),
+	}).strict().optional(),
 }).strict().superRefine((join, context) => {
+	if (join.record !== undefined) {
+		if (join.delivery_profile !== "vod" || join.rtc !== null || join.hls !== null) {
+			context.addIssue({ code: z.ZodIssueCode.custom, path: ["record"], message: "record is the only transport of an SFrame recording's join" });
+		}
+		join.record.manifest_keys.forEach((key, index, keys) => {
+			if (key.generation === undefined || key.generation > join.record!.generations) {
+				context.addIssue({ code: z.ZodIssueCode.custom, path: ["record", "manifest_keys", index, "generation"], message: "a recording names each key's generation" });
+			} else if (index > 0 && keys[index - 1]!.generation !== undefined && key.generation <= keys[index - 1]!.generation!) {
+				context.addIssue({ code: z.ZodIssueCode.custom, path: ["record", "manifest_keys", index, "generation"], message: "generations are unique and in increasing order" });
+			}
+		});
+	}
+	if (join.recording_key !== undefined && (join.delivery_profile === "vod" || join.role === "subscribe")) {
+		context.addIssue({ code: z.ZodIssueCode.custom, path: ["recording_key"], message: "recording_key is for publishers of a live session" });
+	}
 	if (!join.hls) return;
 	const keys = join.hls.manifest_keys;
 	if (join.delivery_profile !== "vod") {
@@ -382,6 +431,12 @@ export const WORKER_FEATURE_MEDIA_RECEIPTS = "media_receipts";
  * event and lists the feature only while its last ack announces it, as for `usage_v2`.
  */
 export const WORKER_FEATURE_NODE_INCARNATION = "node_incarnation";
+/**
+ * Worker feature of S85 (sections 9.14, 10): the Worker runs `record-sframe-v1` on its `media.package` role, and its
+ * `vod` packages, shields and edges serve SFrame recordings under `/v1/rec/`. Core places `record` nodes only on Workers
+ * listing it, and an SFrame recording's `vod` nodes too.
+ */
+export const WORKER_FEATURE_MEDIA_RECORD = "media_record";
 export const MEDIA_CAPACITY_REPORT_TYPE = "media_capacity_report";
 export const mediaCapacityReportSchema = z.object({
 	type: z.literal(MEDIA_CAPACITY_REPORT_TYPE),
@@ -438,8 +493,8 @@ export const mediaCapacityReportAckSchema = z.object({
 	 */
 	certificates_required: z.array(z.string().refine(validHostname, "invalid format")).min(1).max(CERTIFICATES_REQUIRED_MAX).optional(),
 	/**
-	 * Features Core announces (S69): `usage_v2`, `media_receipts`. Readers ignore values they do not know; an
-	 * orchestrator forwards only those it carries itself, so an announcement a Worker gets holds end to end.
+	 * Features Core announces (S69): `usage_v2`, `media_receipts`, `node_incarnation` (S74). Readers ignore values they do
+	 * not know; an orchestrator forwards only those it carries itself, so an announcement a Worker gets holds end to end.
 	 */
 	features: z.array(z.string().regex(/^[a-z0-9_.]{1,64}$/)).min(1).max(16).superRefine((features, context) => {
 		features.forEach((feature, index) => {
@@ -522,7 +577,7 @@ export const mediaControlAckSchemas = {
 // ---- Signed payloads (section 11) ----
 
 export const signedEnvelopeSchema = z.object({
-	schema: z.enum(["beam-media-usage/v1", "beam-segment-manifest/v1"]),
+	schema: z.enum(["beam-media-usage/v1", "beam-segment-manifest/v1", "beam-media-record-index/v1"]),
 	payload: z.string().regex(/^[A-Za-z0-9_-]+$/),
 	signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
 }).strict();
@@ -771,6 +826,9 @@ export const BUCKET_OBJECT_MAX_BYTES = {
 	playlist: 8_388_608, // master.m3u8, <rendition>/playlist.m3u8
 	manifest_page: 1_048_576, // <rendition>/manifest-<k>.json
 	recording_file: 65_536, // recording.json
+	sframe_chunk: 8_388_608, // tracks/<track_id>/c<n>.sfr (S85): closes at 4 MiB, plus the frame that crossed it
+	timeline_page: 1_048_576, // timeline/t<n>.json (S85)
+	index_page: 1_048_576, // index-<k>.json (S85)
 } as const;
 /** The size bound of a recording object by its name; null for a key a writer may not put. */
 export function bucketObjectMaxBytes(key: string): number | null {
@@ -780,6 +838,9 @@ export function bucketObjectMaxBytes(key: string): number | null {
 	if (name === "master.m3u8" || name === "playlist.m3u8") return BUCKET_OBJECT_MAX_BYTES.playlist;
 	if (/^manifest-[0-9]{1,6}\.json$/.test(name)) return BUCKET_OBJECT_MAX_BYTES.manifest_page;
 	if (name === "recording.json") return BUCKET_OBJECT_MAX_BYTES.recording_file;
+	if (/\/tracks\/t_[A-Za-z0-9_-]{1,40}\/c(0|[1-9][0-9]{0,8})\.sfr$/.test(key)) return BUCKET_OBJECT_MAX_BYTES.sframe_chunk;
+	if (/\/timeline\/t(0|[1-9][0-9]{0,8})\.json$/.test(key)) return BUCKET_OBJECT_MAX_BYTES.timeline_page;
+	if (/^index-(0|[1-9][0-9]{0,8})\.json$/.test(name)) return BUCKET_OBJECT_MAX_BYTES.index_page;
 	return null;
 }
 /**
@@ -1025,7 +1086,8 @@ export const createSessionRequestSchema = z.object({
 	hls_output: z.boolean().optional(),
 	/** A ladder object, or `"source"` (broadcast sessions only: the source ladder, no GPU needed). */
 	ladder: ladderRequestSchema.optional(),
-	recording: z.object({ enabled: z.boolean(), dvr_window_s: int(0, 43_200).optional() }).strict().optional(),
+	/** `public_key` (S85): the X25519 recording key of a recorded `e2ee` session (9.14); refused on any other session. */
+	recording: z.object({ enabled: z.boolean(), dvr_window_s: int(0, 43_200).optional(), public_key: x25519KeySchema.optional() }).strict().optional(),
 	regions: z.array(region).min(1).max(9).optional(),
 	max_participants: int(1, 100_000).optional(),
 	metadata: z.string().max(2_048).optional(),
@@ -1056,7 +1118,8 @@ export const mediaSessionSchema = z.object({
 	protection: z.object({ mode: z.enum(["e2ee", "public", "protected"]), key_provider: z.enum(["mls", "customer"]).nullable() }).strict(),
 	hls_output: z.boolean(),
 	ladder: ladderSchema.nullable(),
-	recording: z.object({ enabled: z.boolean(), dvr_window_s: int(0, 43_200) }).strict(),
+	/** `public_key` and `recording_key_id` (S85): set exactly for a recorded `e2ee` session (9.14). */
+	recording: z.object({ enabled: z.boolean(), dvr_window_s: int(0, 43_200), public_key: x25519KeySchema.optional(), recording_key_id: recordingKeyId.optional() }).strict(),
 	regions: z.array(region).nullable(),
 	max_participants: int(1).nullable(),
 	metadata: z.string().nullable(),
@@ -1204,11 +1267,18 @@ export const recordingSchema = z.object({
 	id: z.string().regex(/^mrec_[0-9a-z]{26}$/),
 	session_id: sessionId,
 	status: z.enum(["recording", "processing", "ready", "failed", "deleted"]),
+	/** S85: `hls` for a recording a package node writes (9.5), `sframe` for one a record node writes (9.14). */
+	format: z.enum(["hls", "sframe"]),
+	/** S85: the recording key of an `sframe` recording; absent for `hls`. */
+	public_key: x25519KeySchema.optional(),
+	recording_key_id: recordingKeyId.optional(),
 	started_at: iso,
 	ended_at: iso.nullable(),
 	duration_ms: int().nullable(),
 	bytes: int().nullable(),
 	created_at: iso,
+	/** When the recording's files were purged from its store (section 9.5); null until then. */
+	purged_at: iso.nullable(),
 }).strict();
 export const WEBHOOK_EVENT_TYPES = [
 	"session.started",
@@ -1223,6 +1293,7 @@ export const WEBHOOK_EVENT_TYPES = [
 	"recording.started",
 	"recording.ready",
 	"recording.failed",
+	"recording.deleted",
 ] as const;
 export const webhookEndpointSchema = z.object({
 	id: z.string().regex(/^mwh_[0-9a-z]{26}$/),
@@ -1317,8 +1388,11 @@ export const SESSION_EVENT_SCHEMA = "media-session-event/v1";
  * per-attempt part `<n>` the node persists or randomises per process, at most 64 characters in all.
  */
 export const SESSION_EVENT_ID_PATTERN = /^ev-e[1-9][0-9]{0,8}a[1-9][0-9]{0,8}-[A-Za-z0-9_-]{1,40}$/;
-/** `recording_ready.manifest_path`: `<bucket_prefix>g<generation>/master.m3u8`, generation 1-64. */
-export const RECORDING_MANIFEST_PATH_PATTERN = /^media\/[A-Za-z0-9_/-]{1,512}\/g([1-9]|[1-5][0-9]|6[0-4])\/master\.m3u8$/;
+/**
+ * `recording_ready.manifest_path`: `<bucket_prefix>g<generation>/master.m3u8` of a package node, or
+ * `<bucket_prefix>g<generation>/recording.json` of a record node (S85), generation 1-64.
+ */
+export const RECORDING_MANIFEST_PATH_PATTERN = /^media\/[A-Za-z0-9_/-]{1,512}\/g([1-9]|[1-5][0-9]|6[0-4])\/(master\.m3u8|recording\.json)$/;
 const participantId = z.string().regex(/^p_[A-Za-z0-9_-]{1,40}$/);
 const trackId = z.string().regex(/^t_[A-Za-z0-9_-]{1,40}$/);
 const identity = z.string().regex(/^[\x21-\x7e]{1,128}$/);
@@ -1353,7 +1427,10 @@ export const sessionEventBodySchema = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("ingest_disconnected"), protocol: ingestProtocol, stream_key_id: streamKeyId.nullable(),
 		reason: z.enum(INGEST_DISCONNECT_REASONS) }).strict(),
 	z.object({ kind: z.literal("recording_started"), recording_id: recordingId }).strict(),
-	/** `manifest_path` = `<bucket_prefix>g<generation>/master.m3u8` of the reporting generation (section 9.5): Core refuses another one. */
+	/**
+	 * `manifest_path` = `<bucket_prefix>g<generation>/master.m3u8` of the reporting generation (section 9.5), or its
+	 * `recording.json` for a record node (S85, 9.14): Core refuses another one.
+	 */
 	z.object({ kind: z.literal("recording_ready"), recording_id: recordingId, duration_ms: int(), bytes: int(),
 		manifest_path: z.string().regex(RECORDING_MANIFEST_PATH_PATTERN) }).strict(),
 	/** `reason`: snake_case; `recording_state_lost` for a generation whose packager lost its local recording index (section 9.5). */
@@ -1380,7 +1457,7 @@ export const mediaSessionEventSchema = z.object({
 
 export const webhookEventDataSchemas = {
 	"session.started": z.object({ session_id: sessionId, delivery_profile: z.enum(DELIVERY_PROFILES), started_at: iso }).strict(),
-	"session.ended": z.object({ session_id: sessionId, ended_at: iso, reason: z.enum(["deleted", "idle", "project_deleted"]) }).strict(),
+	"session.ended": z.object({ session_id: sessionId, ended_at: iso, reason: z.enum(["deleted", "idle", "project_deleted", "credits_exhausted"]) }).strict(),
 	/** `kind` (S63): written only for a bot, absent = `human` (receivers from before S63 keep parsing human joins). */
 	"participant.joined": z.object({ session_id: sessionId, participant_id: participantId, identity, role: z.enum(TOKEN_ROLES), node_id: z.string(),
 		kind: z.enum(PARTICIPANT_KINDS).optional() }).strict(),
@@ -1396,6 +1473,7 @@ export const webhookEventDataSchemas = {
 	"recording.started": z.object({ session_id: sessionId, recording_id: recordingId }).strict(),
 	"recording.ready": z.object({ session_id: sessionId, recording_id: recordingId, duration_ms: int(), bytes: int() }).strict(),
 	"recording.failed": z.object({ session_id: sessionId, recording_id: recordingId, reason: z.string().max(256) }).strict(),
+	"recording.deleted": z.object({ session_id: sessionId, recording_id: recordingId }).strict(),
 } as const;
 /** A webhook body with its data checked against its type. */
 export const webhookBodySchema = webhookEventSchema.superRefine((event, context) => {

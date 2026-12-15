@@ -3,6 +3,7 @@ export * from "./models.js";
 export * from "./provider-signing.js";
 export * from "./multipart-limits.js";
 export * from "./destination-session.js";
+export * from "./rooms/index.js";
 export {
   ApiKeyInvalidError,
   BillingAccountNotLinkedError,

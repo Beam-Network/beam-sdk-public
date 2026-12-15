@@ -21,13 +21,17 @@ fails in production.
 | Edge steering and failover                          | automatic                                                            | Directory ranking, `exclude_node_ids`                            |
 | Segment integrity                                   | automatic                                                            | Packager-signed segment manifests                                |
 | Protected broadcasts                                | automatic in `Player`                                                | EME ClearKey, CMAF cbcs                                          |
+| App intro and outro around a recording              | `intro`, `outro` in `Player.load`                                    | Composed media playlists; clips fetched from the app             |
+| End-to-end encrypted recordings                     | `E2eeRecordingPlayer.load`, `exportTrack`                            | Stored SFrame frames, keys sealed to your recording key          |
+| Sealing keys for a recorded E2EE session            | publishers, to the key pinned or approved in `e2ee.recording`        | HPKE to the recording key, `POST /v1/media/recording-keys`       |
 | QoE beacons                                         | automatic                                                            | `beam-media-qoe/v1`                                              |
 | Create, watch, cancel transfers                     | `beam.transfers.*`                                                   | `@beam-network/sdk` in your broker                               |
 | Camera, microphone, screen capture                  | `beam.media.*`, `camera()`, `screen()`                               | `getUserMedia` / `getDisplayMedia`                               |
 
 Browser support for E2EE: `RTCRtpScriptTransform` (Safari 15.4+, Firefox 117+,
 recent Chrome) or Chrome's encoded insertable streams; `e2eeSupport()` reports
-which. Protected broadcasts need EME ClearKey with cbcs: not Safari or iOS
+which. End-to-end encrypted recordings play with WebCodecs (`VideoDecoder`,
+`AudioDecoder`); `e2eeRecordingSupport()` reports it. Protected broadcasts need EME ClearKey with cbcs: not Safari or iOS
 (`protected_unsupported`; FairPlay is a later contract version). The broker
 `beam.rooms` / `beam.broadcast` client was removed (its `/sfu/participants`
 route no longer exists), and so were the broker's `/rooms` routes and the

@@ -1,6 +1,6 @@
 {
   "name": "@beam-network/web-sdk-server",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Server-side SDK for Beam: the token broker of @beam-network/web-sdk, and media (beam-media-token/v1 minting, Media API client, webhook verification, customer SFrame key documents).",
   "license": "MIT",
   "type": "module",

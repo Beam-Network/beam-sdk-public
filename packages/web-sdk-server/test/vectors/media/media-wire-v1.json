@@ -271,6 +271,118 @@
         "content_length": 1
       },
       "expect": true
+    },
+    {
+      "name": "writer-put-sframe-chunk",
+      "grant": {
+        "methods": [
+          "PUT"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/"
+      },
+      "request": {
+        "method": "PUT",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/tracks/t_4/c0.sfr",
+        "content_type": "application/octet-stream",
+        "content_length": 4200000
+      },
+      "expect": true
+    },
+    {
+      "name": "writer-oversize-sframe-chunk",
+      "grant": {
+        "methods": [
+          "PUT"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/"
+      },
+      "request": {
+        "method": "PUT",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/tracks/t_4/c0.sfr",
+        "content_type": "application/octet-stream",
+        "content_length": 8388609
+      },
+      "expect": false
+    },
+    {
+      "name": "writer-put-sframe-chunk-bad-track",
+      "grant": {
+        "methods": [
+          "PUT"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/"
+      },
+      "request": {
+        "method": "PUT",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/tracks/x/c0.sfr",
+        "content_type": "application/octet-stream",
+        "content_length": 10
+      },
+      "expect": false
+    },
+    {
+      "name": "writer-put-timeline-page",
+      "grant": {
+        "methods": [
+          "PUT"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/"
+      },
+      "request": {
+        "method": "PUT",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/timeline/t0.json",
+        "content_type": "application/octet-stream",
+        "content_length": 2000
+      },
+      "expect": true
+    },
+    {
+      "name": "writer-put-index-page",
+      "grant": {
+        "methods": [
+          "PUT"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/"
+      },
+      "request": {
+        "method": "PUT",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/index-0.json",
+        "content_type": "application/octet-stream",
+        "content_length": 3000
+      },
+      "expect": true
+    },
+    {
+      "name": "writer-oversize-index-page",
+      "grant": {
+        "methods": [
+          "PUT"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/"
+      },
+      "request": {
+        "method": "PUT",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g2/index-0.json",
+        "content_type": "application/octet-stream",
+        "content_length": 1048577
+      },
+      "expect": false
+    },
+    {
+      "name": "vod-get-sframe-chunk",
+      "grant": {
+        "methods": [
+          "GET"
+        ],
+        "prefix": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/"
+      },
+      "request": {
+        "method": "GET",
+        "key": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g1/tracks/t_4/c12.sfr",
+        "content_type": null,
+        "content_length": null
+      },
+      "expect": true
     }
   ],
   "description": "JSON shapes of docs/media-delivery.md produced by the Go types with MarshalWire. Valid: the TypeScript schema named by `schema` accepts `value`, and the Go type decodes it with UnmarshalStrict (same keys, same case, nothing missing) and re-encodes the same JSON. Invalid (TypeScript schemas): refused with an issue at `expect_path`. bucket_sign_checks: what Core's bucket signer checks, ValidBucketSignRequest / validBucketSignRequest of `request` under `grant` ({prefix, methods}) gives `expect` (method listed by the grant, a clean key strictly under its prefix, a PUT naming a content_length of 1 byte to its object kind's bound, a GET none). opus_fmtp (S64): with `use` publish, opusFmtpFor / OpusFmtpFor of `source` (what a publisher sends; nodes answer a music section with it, a voice section with the publisher's own parameters) gives `fmtp`; with `use` whep_slot, OPUS_FMTP_WHEP_SLOT / OpusFmtpWHEPSlot (WHEP audio receive slots) is `fmtp`. set_activities_checks (S65): the origin sfu's answer to the event-channel command set_activities {activities} from a participant whose kind is `kind` (null: the token has no kind claim, human): `invalid_command` when the list is not 0 to 4 unique values of recording, transcribing, translating, assisting (checked first), `forbidden` when a participant that is not a bot asks for recording or transcribing, else `ok` (the list replaces the participant's set); setActivitiesError / SetActivitiesError.",
@@ -3918,6 +4030,692 @@
       "expect_path": "activities"
     },
     {
+      "schema": "join_request",
+      "name": "transport-unknown",
+      "value": {
+        "client": {
+          "platform": "browser",
+          "sdk": "beam-web/0.6.0"
+        },
+        "schema_version": "media-join/v1",
+        "transport": "file"
+      },
+      "expect_path": "transport"
+    },
+    {
+      "schema": "join_response",
+      "name": "record-with-rtc",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "vod",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "viewer-7",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "mls",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "record": {
+          "edges": [
+            {
+              "node_id": "edge-weur-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "edge",
+              "url": "https://worker-edge-1.edge.example.net/v1/rec/mrec_0123456789abcdefghijklmnop/"
+            }
+          ],
+          "generations": 2,
+          "manifest_keys": [
+            {
+              "generation": 1,
+              "node_id": "record-1",
+              "public_key": "13i5vFnwfNoMWO8eJQ9aYnLM2Psr2evRiKtarjvUvNU",
+              "session_id": "msn_test0000000000000000000000"
+            },
+            {
+              "generation": 2,
+              "node_id": "record-1",
+              "public_key": "KwoigYhjhnUIyHToy00itjfLOcMnx-VSroLhFJcu4Us",
+              "session_id": "msn_test0000000000000000000000"
+            }
+          ],
+          "recording_key_id": "388c5a74b3802e03",
+          "sealed_keys": [
+            {
+              "ciphertext": "j4Sj8gYp-VHwTc9GuRBnoQR-9ne-9VN7QjSZDPrm3Eg",
+              "enc": "WG5OdVMHaMgAFpPHcjT18EwLSN57sXQcqHWCJIjBPA8",
+              "epoch": 0
+            },
+            {
+              "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4",
+              "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+              "epoch": 1
+            }
+          ]
+        },
+        "role": "subscribe",
+        "rtc": {
+          "ice_servers": [],
+          "publish": [],
+          "subscribe": []
+        },
+        "schema_version": "media-join/v1",
+        "session_id": "mrec_0123456789abcdefghijklmnop",
+        "topology_epoch": 1
+      },
+      "expect_path": "record"
+    },
+    {
+      "schema": "join_response",
+      "name": "record-on-live-join",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "interactive",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "user-42",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "customer",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "record": {
+          "edges": [
+            {
+              "node_id": "edge-weur-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "edge",
+              "url": "https://worker-edge-1.edge.example.net/v1/rec/mrec_0123456789abcdefghijklmnop/"
+            }
+          ],
+          "generations": 2,
+          "manifest_keys": [
+            {
+              "generation": 1,
+              "node_id": "record-1",
+              "public_key": "13i5vFnwfNoMWO8eJQ9aYnLM2Psr2evRiKtarjvUvNU",
+              "session_id": "msn_test0000000000000000000000"
+            },
+            {
+              "generation": 2,
+              "node_id": "record-1",
+              "public_key": "KwoigYhjhnUIyHToy00itjfLOcMnx-VSroLhFJcu4Us",
+              "session_id": "msn_test0000000000000000000000"
+            }
+          ],
+          "recording_key_id": "388c5a74b3802e03",
+          "sealed_keys": [
+            {
+              "ciphertext": "j4Sj8gYp-VHwTc9GuRBnoQR-9ne-9VN7QjSZDPrm3Eg",
+              "enc": "WG5OdVMHaMgAFpPHcjT18EwLSN57sXQcqHWCJIjBPA8",
+              "epoch": 0
+            },
+            {
+              "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4",
+              "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+              "epoch": 1
+            }
+          ]
+        },
+        "recording_key": {
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "388c5a74b3802e03",
+          "url": "https://api.example.net/v1/media/recording-keys"
+        },
+        "role": "publish",
+        "rtc": {
+          "ice_servers": [],
+          "publish": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whip"
+            }
+          ],
+          "subscribe": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whep"
+            }
+          ]
+        },
+        "schema_version": "media-join/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "topology_epoch": 3
+      },
+      "expect_path": "record"
+    },
+    {
+      "schema": "join_response",
+      "name": "recording-key-on-subscribe",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "interactive",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "user-42",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "customer",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "recording_key": {
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "388c5a74b3802e03",
+          "url": "https://api.example.net/v1/media/recording-keys"
+        },
+        "role": "subscribe",
+        "rtc": {
+          "ice_servers": [],
+          "publish": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whip"
+            }
+          ],
+          "subscribe": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whep"
+            }
+          ]
+        },
+        "schema_version": "media-join/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "topology_epoch": 3
+      },
+      "expect_path": "recording_key"
+    },
+    {
+      "schema": "join_response",
+      "name": "recording-key-id-format",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "interactive",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "user-42",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "customer",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "recording_key": {
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "ABCDEF0123456789",
+          "url": "https://api.example.net/v1/media/recording-keys"
+        },
+        "role": "publish",
+        "rtc": {
+          "ice_servers": [],
+          "publish": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whip"
+            }
+          ],
+          "subscribe": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whep"
+            }
+          ]
+        },
+        "schema_version": "media-join/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "topology_epoch": 3
+      },
+      "expect_path": "recording_key.recording_key_id"
+    },
+    {
+      "schema": "join_response",
+      "name": "recording-key-url-http",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "interactive",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "user-42",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "customer",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "recording_key": {
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "388c5a74b3802e03",
+          "url": "http://api.example.net/v1/media/recording-keys"
+        },
+        "role": "publish",
+        "rtc": {
+          "ice_servers": [],
+          "publish": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whip"
+            }
+          ],
+          "subscribe": [
+            {
+              "node_id": "sfu-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "sfu",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whep"
+            }
+          ]
+        },
+        "schema_version": "media-join/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "topology_epoch": 3
+      },
+      "expect_path": "recording_key.url"
+    },
+    {
+      "schema": "join_response",
+      "name": "record-generations-order",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "vod",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "viewer-7",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "mls",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "record": {
+          "edges": [
+            {
+              "node_id": "edge-weur-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "edge",
+              "url": "https://worker-edge-1.edge.example.net/v1/rec/mrec_0123456789abcdefghijklmnop/"
+            }
+          ],
+          "generations": 2,
+          "manifest_keys": [
+            {
+              "generation": 2,
+              "node_id": "record-1",
+              "public_key": "KwoigYhjhnUIyHToy00itjfLOcMnx-VSroLhFJcu4Us",
+              "session_id": "msn_test0000000000000000000000"
+            },
+            {
+              "generation": 1,
+              "node_id": "record-1",
+              "public_key": "13i5vFnwfNoMWO8eJQ9aYnLM2Psr2evRiKtarjvUvNU",
+              "session_id": "msn_test0000000000000000000000"
+            }
+          ],
+          "recording_key_id": "388c5a74b3802e03",
+          "sealed_keys": [
+            {
+              "ciphertext": "j4Sj8gYp-VHwTc9GuRBnoQR-9ne-9VN7QjSZDPrm3Eg",
+              "enc": "WG5OdVMHaMgAFpPHcjT18EwLSN57sXQcqHWCJIjBPA8",
+              "epoch": 0
+            },
+            {
+              "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4",
+              "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+              "epoch": 1
+            }
+          ]
+        },
+        "role": "subscribe",
+        "rtc": null,
+        "schema_version": "media-join/v1",
+        "session_id": "mrec_0123456789abcdefghijklmnop",
+        "topology_epoch": 1
+      },
+      "expect_path": "record.manifest_keys.1.generation"
+    },
+    {
+      "schema": "join_response",
+      "name": "record-generation-beyond-count",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "vod",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "viewer-7",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "mls",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "record": {
+          "edges": [
+            {
+              "node_id": "edge-weur-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "edge",
+              "url": "https://worker-edge-1.edge.example.net/v1/rec/mrec_0123456789abcdefghijklmnop/"
+            }
+          ],
+          "generations": 1,
+          "manifest_keys": [
+            {
+              "generation": 1,
+              "node_id": "record-1",
+              "public_key": "13i5vFnwfNoMWO8eJQ9aYnLM2Psr2evRiKtarjvUvNU",
+              "session_id": "msn_test0000000000000000000000"
+            },
+            {
+              "generation": 2,
+              "node_id": "record-1",
+              "public_key": "KwoigYhjhnUIyHToy00itjfLOcMnx-VSroLhFJcu4Us",
+              "session_id": "msn_test0000000000000000000000"
+            }
+          ],
+          "recording_key_id": "388c5a74b3802e03",
+          "sealed_keys": [
+            {
+              "ciphertext": "j4Sj8gYp-VHwTc9GuRBnoQR-9ne-9VN7QjSZDPrm3Eg",
+              "enc": "WG5OdVMHaMgAFpPHcjT18EwLSN57sXQcqHWCJIjBPA8",
+              "epoch": 0
+            },
+            {
+              "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4",
+              "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+              "epoch": 1
+            }
+          ]
+        },
+        "role": "subscribe",
+        "rtc": null,
+        "schema_version": "media-join/v1",
+        "session_id": "mrec_0123456789abcdefghijklmnop",
+        "topology_epoch": 1
+      },
+      "expect_path": "record.manifest_keys.1.generation"
+    },
+    {
+      "schema": "join_response",
+      "name": "sealed-key-enc-short",
+      "value": {
+        "beacon": {
+          "interval_ms": 10000,
+          "url": "https://directory.example.net/v1/media/beacons"
+        },
+        "delivery_profile": "vod",
+        "expires_at_ms": 1798761900000,
+        "hls": null,
+        "identity": "viewer-7",
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "mls",
+          "mode": "e2ee",
+          "segment_encryption": null
+        },
+        "record": {
+          "edges": [
+            {
+              "node_id": "edge-weur-1",
+              "rank": 1,
+              "region": "weur",
+              "role": "edge",
+              "url": "https://worker-edge-1.edge.example.net/v1/rec/mrec_0123456789abcdefghijklmnop/"
+            }
+          ],
+          "generations": 2,
+          "manifest_keys": [
+            {
+              "generation": 1,
+              "node_id": "record-1",
+              "public_key": "13i5vFnwfNoMWO8eJQ9aYnLM2Psr2evRiKtarjvUvNU",
+              "session_id": "msn_test0000000000000000000000"
+            },
+            {
+              "generation": 2,
+              "node_id": "record-1",
+              "public_key": "KwoigYhjhnUIyHToy00itjfLOcMnx-VSroLhFJcu4Us",
+              "session_id": "msn_test0000000000000000000000"
+            }
+          ],
+          "recording_key_id": "388c5a74b3802e03",
+          "sealed_keys": [
+            {
+              "ciphertext": "j4Sj8gYp-VHwTc9GuRBnoQR-9ne-9VN7QjSZDPrm3Eg",
+              "enc": "AAAA",
+              "epoch": 0
+            },
+            {
+              "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4",
+              "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+              "epoch": 1
+            }
+          ]
+        },
+        "role": "subscribe",
+        "rtc": null,
+        "schema_version": "media-join/v1",
+        "session_id": "mrec_0123456789abcdefghijklmnop",
+        "topology_epoch": 1
+      },
+      "expect_path": "record.sealed_keys.0.enc"
+    },
+    {
+      "schema": "recording",
+      "name": "format-missing",
+      "value": {
+        "bytes": 2700000000,
+        "created_at": "2027-01-01T00:00:00Z",
+        "duration_ms": 3600000,
+        "ended_at": "2027-01-01T01:00:00Z",
+        "id": "mrec_0123456789abcdefghijklmnop",
+        "purged_at": null,
+        "session_id": "msn_test0000000000000000000000",
+        "started_at": "2027-01-01T00:00:00Z",
+        "status": "ready"
+      },
+      "expect_path": "format"
+    },
+    {
+      "schema": "recording",
+      "name": "format-unknown",
+      "value": {
+        "bytes": 2700000000,
+        "created_at": "2027-01-01T00:00:00Z",
+        "duration_ms": 3600000,
+        "ended_at": "2027-01-01T01:00:00Z",
+        "format": "mp4",
+        "id": "mrec_0123456789abcdefghijklmnop",
+        "purged_at": null,
+        "session_id": "msn_test0000000000000000000000",
+        "started_at": "2027-01-01T00:00:00Z",
+        "status": "ready"
+      },
+      "expect_path": "format"
+    },
+    {
+      "schema": "recording",
+      "name": "public-key-short",
+      "value": {
+        "bytes": null,
+        "created_at": "2027-01-01T00:00:00Z",
+        "duration_ms": null,
+        "ended_at": null,
+        "format": "sframe",
+        "id": "mrec_0123456789abcdefghijklmnop",
+        "public_key": "AAAA",
+        "purged_at": null,
+        "recording_key_id": "388c5a74b3802e03",
+        "session_id": "msn_test0000000000000000000000",
+        "started_at": "2027-01-01T00:00:00Z",
+        "status": "recording"
+      },
+      "expect_path": "public_key"
+    },
+    {
+      "schema": "media_session",
+      "name": "recording-key-id-format",
+      "value": {
+        "created_at": "2027-01-01T00:00:00Z",
+        "delivery_profile": "interactive",
+        "ended_at": null,
+        "hls_output": false,
+        "id": "msn_test0000000000000000000000",
+        "idle_end_s": null,
+        "ladder": null,
+        "max_participants": null,
+        "metadata": null,
+        "name": null,
+        "project_id": "mprj_test0000000000000000000000",
+        "protection": {
+          "key_provider": "mls",
+          "mode": "e2ee"
+        },
+        "recording": {
+          "dvr_window_s": 0,
+          "enabled": true,
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "xyz"
+        },
+        "regions": null,
+        "room": null,
+        "start_grace_s": null,
+        "started_at": "2027-01-01T00:01:00Z",
+        "status": "live",
+        "topology_epoch": 2
+      },
+      "expect_path": "recording.recording_key_id"
+    },
+    {
+      "schema": "create_session_request",
+      "name": "recording-public-key-short",
+      "value": {
+        "delivery_profile": "interactive",
+        "project_id": "mprj_test0000000000000000000000",
+        "recording": {
+          "enabled": true,
+          "public_key": "AAAA"
+        }
+      },
+      "expect_path": "recording.public_key"
+    },
+    {
+      "schema": "create_session_request",
+      "name": "recording-slides",
+      "value": {
+        "delivery_profile": "interactive",
+        "project_id": "mprj_test0000000000000000000000",
+        "recording": {
+          "enabled": true,
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "slides": {}
+        }
+      },
+      "expect_path": "recording"
+    },
+    {
+      "schema": "session_event",
+      "name": "recording-path-index-page",
+      "value": {
+        "event": {
+          "bytes": 420000000,
+          "duration_ms": 1800000,
+          "kind": "recording_ready",
+          "manifest_path": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g1/index-0.json",
+          "recording_id": "mrec_0123456789abcdefghijklmnop"
+        },
+        "event_id": "ev-e1a1-000077",
+        "node_id": "record-1",
+        "occurred_at_ms": 1798761600000,
+        "schema_version": "media-session-event/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "type": "media_session_event",
+        "workload_id": "mwl_record-1"
+      },
+      "expect_path": "event.manifest_path"
+    },
+    {
+      "schema": "recording_key_post",
+      "name": "ciphertext-33-bytes",
+      "value": {
+        "ciphertext": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+        "epoch": 1,
+        "recording_key_id": "388c5a74b3802e03",
+        "session_id": "msn_test0000000000000000000000"
+      },
+      "expect_path": "ciphertext"
+    },
+    {
+      "schema": "recording_key_post",
+      "name": "session-id-recording",
+      "value": {
+        "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4",
+        "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+        "epoch": 1,
+        "recording_key_id": "388c5a74b3802e03",
+        "session_id": "mrec_0123456789abcdefghijklmnop"
+      },
+      "expect_path": "session_id"
+    },
+    {
       "schema": "client_command",
       "name": "set-activities-missing",
       "value": {
@@ -4870,6 +5668,20 @@
           "stream_key_id": null,
           "protocol": "whip",
           "node_id": "ingest-1"
+        }
+      }
+    },
+    {
+      "schema": "webhook_body",
+      "name": "recording-deleted",
+      "value": {
+        "id": "evt_0123456789abcdefghijklmnov",
+        "type": "recording.deleted",
+        "created_at": "2027-01-01T00:00:00Z",
+        "project_id": "mprj_test0000000000000000000000",
+        "data": {
+          "session_id": "msn_test0000000000000000000000",
+          "recording_id": "mrec_0123456789abcdefghijklmnop"
         }
       }
     },
@@ -7259,6 +8071,262 @@
           "payload": "eyJzY2hlbWFfdmVyc2lvbiI6ImJlYW0tbWVkaWEtdXNhZ2UvdjIiLCJzZXNzaW9uX2lkIjoibXNuX3Rlc3QwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwibm9kZV9pZCI6InNmdS0xIiwid29ya2VyX2lkIjoid29ya2VyLXNmdS0xIiwicm9sZSI6InNmdSIsInRvcG9sb2d5X2Vwb2NoIjozLCJzZXF1ZW5jZSI6MSwicGVyaW9kX3N0YXJ0X21zIjoxNzk4NzYxNjAwMDAwLCJwZXJpb2RfZW5kX21zIjoxNzk4NzYxNjYwMDAwLCJjb25uZWN0aW9ucyI6W3siY29ubmVjdGlvbl9pZCI6ImNfNVdxMG1ZYjFrVDN4WjhhUiIsInRva2VuX25vbmNlIjoibjBuY2Utc3Vic2NyaWJlLTAwMDEiLCJpZGVudGl0eSI6InVzZXItNDIiLCJraW5kIjoiaHVtYW4iLCJkaXJlY3Rpb24iOiJlZ3Jlc3MiLCJ0cmFuc3BvcnQiOiJ3aGVwIiwic3RhcnRfbXMiOjE3OTg3NjE2MDAwMDAsImVuZF9tcyI6MTc5ODc2MTY2MDAwMCwiaW50ZXJ2YWxzIjpudWxsLCJlbmRlZCI6ZmFsc2UsImNvbm5lY3RlZF9tcyI6NjAwMDAsIm1lZGlhX21zIjo2MDAwMCwibWVkaWFfYnl0ZXMiOjM3NTAwMDAsIm92ZXJoZWFkX2J5dGVzIjo0MTAwMCwiY2xhc3NfbXMiOnsiYXVkaW8iOjEwMDAsInNkIjo1MDAwLCJoZCI6NTQwMDAsImZoZCI6MCwidWhkIjowfSwiY2xhc3NfYnl0ZXMiOnsiYXVkaW8iOjgwMDAsInNkIjoyMTAwMDAsImhkIjozNTMyMDAwLCJmaGQiOjAsInVoZCI6MH0sInJlY2VpcHQiOnsidmFsdWUiOiJibXIxLmV5SnpaWE56YVc5dUlqb2liWE51WDNSbGMzUXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3SWl3aWJtOWtaU0k2SW5ObWRTMHhJaXdpWTI5dWJtVmpkR2x2YmlJNkltTmZOVmR4TUcxWllqRnJWRE40V2poaFVpSXNJbTV2Ym1ObElqb2liakJ1WTJVdGMzVmljMk55YVdKbExUQXdNREVpTENKelpYRjFaVzVqWlNJNk15d2lZMjl1Ym1WamRHVmtYMjF6SWpvMk1EQXdNQ3dpYldWa2FXRmZZbmwwWlhNaU9qTTNOREV5TURCOS5udWp3QXdmTkpTZzFlZDdsZWszVEtOT3FEN3Q2YldmRlhKYkZaTXI1WnlfV3JtY0VwV3RDWHE2TXFUbm1xTVNSZFdEUlJZZHZKUXRUdWJVUl9uTG9EdyIsInJlY2VpdmVkX21zIjoxNzk4NzYxNjU5MzAwfSwicHJvb2YiOnsidHlwZSI6InNlYWxlZF90b2tlbiIsInZlcmlmaWVkX21zIjoxNzk4NzYxNTk5MTAwLCJrZXlfaWQiOiJ1c2stMSIsInNlYWxlZCI6Il9DS0VrbDgtbENWeVRWNXdGYmpTR0txSFJTSlJ3Rk9EOV80Mjd4eWFhZ1ctb1hlcWZsR0FENmFmRklHUHlLVmNkNUlVVDN6VENNMzBCYlJaSVFEN1ZQSWFmVm1qUVV4dFJVMFc3a3JKaTVoYmZ4d2h0X2dSZXVYRnJNdk42WVUwNjBmVnZiRXRGZ3F3cTBka2pBR1c3ekpqR2U1UkpsdW1NRHo5QVJJVlJaNzlhRHdYNnJNejJwVVBybmpWckdJSTJCTFJtSlFsSTdMa192TTVfeFBtYUdkNEpzamw2NVYyUXpsWkdhVTNtQk9JT3dIZF80RmRNbEQ1dEl6MEw2bThPUHBhNWd2ZUdIVUJUUEtwdkpPdFpvZFRtYlNlR1B3NlByTFp6dGRmazBhTU5iaGFjTV9zZDBkVk1HWjI3akZJVVNNVFBFTkpCaGZJX3Y3RW82cjRQTzhhRTBENlQtMXMxaWU3ZzVwX1NyOHJtXzFIaENZY0JoU1BHUlQ0ZEdoeUh2elhxNHdFNi1KNkxRdC1wTTJNaWE3MzVJQUZoSzJlVVpJTGhZR1VoUFUyazMyZzIteHVmWW5sV3FibG5ncm9FaW50aVpRUDluSnZRZHJDV3REWWFRTEJmalk2Skc0ZlBaRG5teEVDaVh1dXhlYzhjTno2QkFuMl9YejhwRnlhbzJyc3pWemlSUkF5OFREd1pmNUhvUHVFZkRyOHd0OHVYd0RydmY4VnlIeWZ6aWVPOVZhdVYyWDZIWDlHeDJmMjhuT1dMUUJnUzBzWFZlQ0QifSwibG9zc19wcG0iOjEyMDAsInJ0dF9tcyI6Mzh9LHsiY29ubmVjdGlvbl9pZCI6ImNfV25KNHRPMXg0amZDMGVUbiIsInRva2VuX25vbmNlIjoibjBuY2UtcHVibGlzaC0wMDAwMiIsImlkZW50aXR5Ijoic3BlYWtlcjo3Iiwia2luZCI6Imh1bWFuIiwiZGlyZWN0aW9uIjoiaW5ncmVzcyIsInRyYW5zcG9ydCI6IndoaXAiLCJzdGFydF9tcyI6MTc5ODc2MTYwMDAwMCwiZW5kX21zIjoxNzk4NzYxNjYwMDAwLCJpbnRlcnZhbHMiOm51bGwsImVuZGVkIjpmYWxzZSwiY29ubmVjdGVkX21zIjo2MDAwMCwibWVkaWFfbXMiOjYwMDAwLCJtZWRpYV9ieXRlcyI6OTAwMDAwMCwib3ZlcmhlYWRfYnl0ZXMiOjEyMDAwMCwiY2xhc3NfbXMiOnsiYXVkaW8iOjAsInNkIjowLCJoZCI6NjAwMDAsImZoZCI6MCwidWhkIjowfSwiY2xhc3NfYnl0ZXMiOnsiYXVkaW8iOjAsInNkIjowLCJoZCI6OTAwMDAwMCwiZmhkIjowLCJ1aGQiOjB9LCJyZWNlaXB0IjpudWxsLCJwcm9vZiI6bnVsbCwibG9zc19wcG0iOm51bGwsInJ0dF9tcyI6bnVsbH0seyJjb25uZWN0aW9uX2lkIjoiY19aSWZLVUVsSVNQU1ZjcElDIiwidG9rZW5fbm9uY2UiOm51bGwsImlkZW50aXR5Ijoibm9kZTpyZWxheS13ZXVyLTEiLCJraW5kIjpudWxsLCJkaXJlY3Rpb24iOiJlZ3Jlc3MiLCJ0cmFuc3BvcnQiOiJjaGlsZCIsInN0YXJ0X21zIjoxNzk4NzYxNjAwMDAwLCJlbmRfbXMiOjE3OTg3NjE2NjAwMDAsImludGVydmFscyI6bnVsbCwiZW5kZWQiOmZhbHNlLCJjb25uZWN0ZWRfbXMiOjYwMDAwLCJtZWRpYV9tcyI6MCwibWVkaWFfYnl0ZXMiOjkxMDAwMDAsIm92ZXJoZWFkX2J5dGVzIjowLCJjbGFzc19tcyI6bnVsbCwiY2xhc3NfYnl0ZXMiOm51bGwsInJlY2VpcHQiOm51bGwsInByb29mIjpudWxsLCJsb3NzX3BwbSI6bnVsbCwicnR0X21zIjpudWxsfV0sInJlbmRpdGlvbnMiOm51bGwsInRvdGFscyI6eyJpbmdyZXNzX21lZGlhX2J5dGVzIjo5MDAwMDAwLCJlZ3Jlc3NfbWVkaWFfYnl0ZXMiOjEyODUwMDAwLCJvdmVyaGVhZF9ieXRlcyI6MTYxMDAwLCJjb25uZWN0ZWRfbXMiOjE4MDAwMH19",
           "signature": "zrRFkgkZ2cXwu96PzwsbZnf_TdKKba9h7sUjnIfXOuaExtWlXqztT4gQ5rTjFPJYWzVrskcEUGVuuujsVep4Cg"
         }
+      }
+    },
+    {
+      "schema": "join_request",
+      "name": "record-transport",
+      "value": {
+        "schema_version": "media-join/v1",
+        "transport": "record",
+        "client": {
+          "sdk": "beam-web/0.6.0",
+          "platform": "browser"
+        }
+      }
+    },
+    {
+      "schema": "join_response",
+      "name": "e2ee-recorded-publisher",
+      "value": {
+        "schema_version": "media-join/v1",
+        "session_id": "msn_test0000000000000000000000",
+        "project_id": "mprj_test0000000000000000000000",
+        "delivery_profile": "interactive",
+        "role": "publish",
+        "identity": "user-42",
+        "topology_epoch": 3,
+        "expires_at_ms": 1798761900000,
+        "protection": {
+          "mode": "e2ee",
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "customer",
+          "segment_encryption": null
+        },
+        "rtc": {
+          "publish": [
+            {
+              "node_id": "sfu-1",
+              "role": "sfu",
+              "region": "weur",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whip",
+              "rank": 1
+            }
+          ],
+          "subscribe": [
+            {
+              "node_id": "sfu-1",
+              "role": "sfu",
+              "region": "weur",
+              "url": "https://worker-sfu-1.edge.example.net/v1/rtc/msn_test0000000000000000000000/whep",
+              "rank": 1
+            }
+          ],
+          "ice_servers": []
+        },
+        "hls": null,
+        "beacon": {
+          "url": "https://directory.example.net/v1/media/beacons",
+          "interval_ms": 10000
+        },
+        "recording_key": {
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "388c5a74b3802e03",
+          "url": "https://api.example.net/v1/media/recording-keys"
+        }
+      }
+    },
+    {
+      "schema": "join_response",
+      "name": "sframe-recording",
+      "value": {
+        "schema_version": "media-join/v1",
+        "session_id": "mrec_0123456789abcdefghijklmnop",
+        "project_id": "mprj_test0000000000000000000000",
+        "delivery_profile": "vod",
+        "role": "subscribe",
+        "identity": "viewer-7",
+        "topology_epoch": 1,
+        "expires_at_ms": 1798761900000,
+        "protection": {
+          "mode": "e2ee",
+          "frame_scheme": "beam-sframe-v1",
+          "key_provider": "mls",
+          "segment_encryption": null
+        },
+        "rtc": null,
+        "hls": null,
+        "beacon": {
+          "url": "https://directory.example.net/v1/media/beacons",
+          "interval_ms": 10000
+        },
+        "record": {
+          "edges": [
+            {
+              "node_id": "edge-weur-1",
+              "role": "edge",
+              "region": "weur",
+              "url": "https://worker-edge-1.edge.example.net/v1/rec/mrec_0123456789abcdefghijklmnop/",
+              "rank": 1
+            }
+          ],
+          "manifest_keys": [
+            {
+              "node_id": "record-1",
+              "session_id": "msn_test0000000000000000000000",
+              "public_key": "13i5vFnwfNoMWO8eJQ9aYnLM2Psr2evRiKtarjvUvNU",
+              "generation": 1
+            },
+            {
+              "node_id": "record-1",
+              "session_id": "msn_test0000000000000000000000",
+              "public_key": "KwoigYhjhnUIyHToy00itjfLOcMnx-VSroLhFJcu4Us",
+              "generation": 2
+            }
+          ],
+          "generations": 2,
+          "recording_key_id": "388c5a74b3802e03",
+          "sealed_keys": [
+            {
+              "epoch": 0,
+              "enc": "WG5OdVMHaMgAFpPHcjT18EwLSN57sXQcqHWCJIjBPA8",
+              "ciphertext": "j4Sj8gYp-VHwTc9GuRBnoQR-9ne-9VN7QjSZDPrm3Eg"
+            },
+            {
+              "epoch": 1,
+              "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+              "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "schema": "recording",
+      "name": "hls",
+      "value": {
+        "id": "mrec_0123456789abcdefghijklmnop",
+        "session_id": "msn_test0000000000000000000000",
+        "status": "ready",
+        "format": "hls",
+        "started_at": "2027-01-01T00:00:00Z",
+        "ended_at": "2027-01-01T01:00:00Z",
+        "duration_ms": 3600000,
+        "bytes": 2700000000,
+        "created_at": "2027-01-01T00:00:00Z",
+        "purged_at": null
+      }
+    },
+    {
+      "schema": "recording",
+      "name": "sframe",
+      "value": {
+        "id": "mrec_0123456789abcdefghijklmnop",
+        "session_id": "msn_test0000000000000000000000",
+        "status": "recording",
+        "format": "sframe",
+        "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+        "recording_key_id": "388c5a74b3802e03",
+        "started_at": "2027-01-01T00:00:00Z",
+        "ended_at": null,
+        "duration_ms": null,
+        "bytes": null,
+        "created_at": "2027-01-01T00:00:00Z",
+        "purged_at": null
+      }
+    },
+    {
+      "schema": "media_session",
+      "name": "e2ee-recorded-call",
+      "value": {
+        "id": "msn_test0000000000000000000000",
+        "project_id": "mprj_test0000000000000000000000",
+        "room": null,
+        "delivery_profile": "interactive",
+        "name": null,
+        "status": "live",
+        "protection": {
+          "mode": "e2ee",
+          "key_provider": "mls"
+        },
+        "hls_output": false,
+        "ladder": null,
+        "recording": {
+          "enabled": true,
+          "dvr_window_s": 0,
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4",
+          "recording_key_id": "388c5a74b3802e03"
+        },
+        "regions": null,
+        "max_participants": null,
+        "metadata": null,
+        "topology_epoch": 2,
+        "start_grace_s": null,
+        "idle_end_s": null,
+        "created_at": "2027-01-01T00:00:00Z",
+        "started_at": "2027-01-01T00:01:00Z",
+        "ended_at": null
+      }
+    },
+    {
+      "schema": "create_session_request",
+      "name": "e2ee-recorded-call",
+      "value": {
+        "project_id": "mprj_test0000000000000000000000",
+        "delivery_profile": "interactive",
+        "recording": {
+          "enabled": true,
+          "public_key": "P0gBBQvPZgWk6vdPThAb2EpsTsajQ_bxQiCwK98BTn4"
+        }
+      }
+    },
+    {
+      "schema": "create_session_request",
+      "name": "broadcast",
+      "value": {
+        "project_id": "mprj_test0000000000000000000000",
+        "delivery_profile": "broadcast",
+        "name": "Launch",
+        "protection": {
+          "mode": "public"
+        },
+        "ladder": "source",
+        "recording": {
+          "enabled": true,
+          "dvr_window_s": 7200
+        },
+        "start_grace_s": 3600
+      }
+    },
+    {
+      "schema": "session_event",
+      "name": "recording-ready-sframe",
+      "value": {
+        "type": "media_session_event",
+        "schema_version": "media-session-event/v1",
+        "workload_id": "mwl_record-1",
+        "node_id": "record-1",
+        "session_id": "msn_test0000000000000000000000",
+        "event_id": "ev-e1a1-000077",
+        "occurred_at_ms": 1798761600000,
+        "event": {
+          "kind": "recording_ready",
+          "recording_id": "mrec_0123456789abcdefghijklmnop",
+          "duration_ms": 1800000,
+          "bytes": 420000000,
+          "manifest_path": "media/mprj_test0000000000000000000000/msn_test0000000000000000000000/mrec_0123456789abcdefghijklmnop/g1/recording.json"
+        }
+      }
+    },
+    {
+      "schema": "recording_key_post",
+      "name": "epoch-1",
+      "value": {
+        "session_id": "msn_test0000000000000000000000",
+        "epoch": 1,
+        "recording_key_id": "388c5a74b3802e03",
+        "enc": "nfA7uGX8auIuEGA2KZLg0nHkJp0EVWdKRDWO-l1MiX4",
+        "ciphertext": "AfuQC-xYT_Vfjtp7uBXDwxevHc_-o1jMjcvXZCUaqY4"
       }
     }
   ]

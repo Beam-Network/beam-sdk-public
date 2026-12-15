@@ -55,6 +55,8 @@ first answer.
 
 In the Beam action image ([server-voice-agent/action](../server-voice-agent/action), command
 `python3 /action/music_bot.py`), FFmpeg is built without a TLS library (LGPL build with
-`--disable-autodetect`), so it reads files, `http://`, HLS over HTTP and `rtmp://` sources, not
-`https://` ones; add an LGPL TLS backend (for example `--enable-gnutls`) to that build if you
-need them. PyAV wheels from PyPI read `https://`.
+`--disable-autodetect`), so it reads files, `http://` and `rtmp://` sources, not `https://` or
+`rtmps://` ones; add an LGPL TLS backend (for example `--enable-gnutls`) to that build if you
+need them. HLS works over both, since the kit fetches the playlist and segments itself. PyAV
+wheels from PyPI read `https://`; the kit checks certificates against `SSL_CERT_FILE` when set,
+else certifi's bundle.

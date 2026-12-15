@@ -128,6 +128,9 @@ type ProtectionRequest struct {
 type RecordingRequest struct {
 	Enabled    bool   `json:"enabled"`
 	DVRWindowS *int64 `json:"dvr_window_s,omitempty"`
+	// PublicKey (S85, spec 9.14): the X25519 recording key (32 bytes, B64URL) of a recorded e2ee interactive or stage
+	// session. Required there, refused on any other session; such a session takes no DVRWindowS.
+	PublicKey *string `json:"public_key,omitempty"`
 }
 
 // CreateSessionRequest is the create-session body of spec 9.3.

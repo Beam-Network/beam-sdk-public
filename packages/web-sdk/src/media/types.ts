@@ -7,6 +7,7 @@
 
 import type { LogLevel, LogSink } from "../core/logger/index.js";
 import type { E2eeOptions } from "./e2ee/controller.js";
+import type { RecordingKeyRefused } from "./e2ee/recording-keys.js";
 import type { BeamMediaError } from "./errors.js";
 import type { ParticipantActivity, ParticipantKind } from "./rtc/bots.js";
 import type { RemoteTrack } from "./rtc/remote-track.js";
@@ -200,5 +201,10 @@ export type RealtimeEvents = {
   "local.unpublished": { source: TrackSource };
   /** SFrame frames dropped since the previous report, by reason. */
   "e2ee.errors": Record<string, number>;
+  /**
+   * A recorded `e2ee` session's join offered a recording key the app did not pin or approve (`e2ee.recording`): no key
+   * epoch is sealed to it, so this publisher's media cannot be played from the recording (S85). Once per key.
+   */
+  "e2ee.recording_key_refused": RecordingKeyRefused;
   error: BeamMediaError;
 };

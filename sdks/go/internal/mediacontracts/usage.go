@@ -513,6 +513,8 @@ var usageRoleTransports = map[string][]string{
 	RolePackage:   {"hls", "child", "upstream"},
 	RoleShield:    {"hls", "child", "upstream"},
 	RoleEdge:      {"hls", "child", "upstream"},
+	// S85: a record node's one connection is its relay-mode subscription to the sfu.
+	RoleRecord: {"upstream"},
 }
 
 func inSafeRange(values ...int64) bool {

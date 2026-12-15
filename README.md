@@ -7,7 +7,7 @@ BEAM is a decentralized transfer network. This repository is a multi-language SD
 | Language | Directory | Registry target | Status |
 | --- | --- | --- | --- |
 | Python | `sdks/python` | PyPI: `beam-network-sdk` | Transfer SDK |
-| TypeScript | `sdks/typescript` | npm: `@beam-network/sdk` | Transfer SDK |
+| TypeScript | `sdks/typescript` | npm: `@beam-network/sdk` | Transfer SDK, Rooms |
 | CLI | `packages/cli` | npm: `@beam-network/cli` | `beam-send` binary |
 | Go | `sdks/go` | Go module: `github.com/Beam-Network/beam-sdk-public/sdks/go` | Transfer SDK |
 | Rust | `sdks/rust` | crates.io: `beam-network-sdk` | Transfer SDK |
@@ -30,6 +30,7 @@ them, minting short-lived scoped tokens from a backend. See `docs/web-sdk/`.
 - Write into Box folders through Box upload sessions; see [`BOX_PROVIDER.md`](BOX_PROVIDER.md).
 - Attach signed destination routes, distribute transfers, cancel transfers, and wait on owned terminal signals with authoritative status reconciliation.
 - Use `beam-send` for transfer-oriented CLI workflows.
+- Create and manage Rooms with an organization API key from TypeScript (`BeamRoomsClient`), and publish and listen in them through the local Beam agent (`BeamLocalAgentClient`).
 
 Signed-route clients use `transfer-client-control/v7`, with Runtime/transport epoch monitoring, `transfer.resume`, and a UUID route generation on prepare and route streaming. Explicit provider resume calls use a fresh prepare generation per invocation while reusing the same request envelope for transport retries. The in-memory recovery lease is installed after prepare and before route-stream begin; initial streaming and replay are coalesced per transfer, and foreground cancellation, deadline expiry, or a Runtime state-loss response leaves background recovery active. Multipart uploads are not aborted while that lease can resume the transfer. Provider signing inputs stay in memory so routes can be regenerated after a Runtime restart; manual route APIs require a recovery factory. Signed routes and credentials are never journaled locally. Clients retain terminal reconciliation and explicit close/shutdown behavior, which also abandons and clears active recovery leases.
 
@@ -149,7 +150,8 @@ npx -p @beam-network/cli beam-send --help
   lockfile.
 - `examples/browser-media/` runs the browser SDK's calls, stages and broadcasts against
   a Beam environment with a small token and key backend; `examples/transfers/` is a
-  runnable transfers example.
+  runnable transfers example; `examples/rooms/` creates a Room with an API key and publishes and
+  listens through the local Beam agent.
 - `specs/` contains shared API contracts used across language packages.
 - `docs/web-sdk/` documents the browser SDK's architecture, authentication, and capabilities.
 

@@ -5,7 +5,7 @@ This directory contains the language packages shipped from this repository.
 | Language | Package directory | Registry target | Status |
 | --- | --- | --- | --- |
 | Python | `sdks/python` | PyPI: `beam-network-sdk` | Transfer SDK moved from the previous `python/` directory |
-| TypeScript | `sdks/typescript` | npm: `@beam-network/sdk` | Transfer SDK |
+| TypeScript | `sdks/typescript` | npm: `@beam-network/sdk` | Transfer SDK, inference client, Rooms |
 | CLI | `packages/cli` | npm: `@beam-network/cli` | `beam-send` binary for npm/npx |
 | Go | `sdks/go` | Go module: `github.com/Beam-Network/beam-sdk-public/sdks/go` | Transfer SDK |
 | Rust | `sdks/rust` | crates.io: `beam-network-sdk` | Transfer SDK |

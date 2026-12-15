@@ -29,6 +29,7 @@ WEBHOOK_EVENT_TYPES = (
     "recording.started",
     "recording.ready",
     "recording.failed",
+    "recording.deleted",
 )
 _TIMESTAMP = re.compile(r"^(0|[1-9][0-9]{0,15})\Z")
 

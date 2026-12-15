@@ -21,6 +21,7 @@ Example::
 
 from __future__ import annotations
 
+import array
 import asyncio
 import contextlib
 import fractions
@@ -28,6 +29,8 @@ import inspect
 import itertools
 import json
 import logging
+import math
+import sys
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -48,7 +51,12 @@ from aiortc import (
 )
 from aiortc.mediastreams import MediaStreamError
 
-from beam_network_sdk.media._aiortc_sframe import hook_receiver, hook_sender, meter_connection
+from beam_network_sdk.media._aiortc_sframe import (
+    hook_audio_level,
+    hook_receiver,
+    hook_sender,
+    meter_connection,
+)
 from beam_network_sdk.media._exclusions import NodeExclusions
 from beam_network_sdk.media._sdp import spread_bundle_candidates
 from beam_network_sdk.media._shapes import valid_server_event
@@ -440,26 +448,35 @@ class _PcmAudioTrack(MediaStreamTrack):
 
 
 class _EncodedTrack(MediaStreamTrack):
-    """Pre-encoded packets (Opus or VP8) handed to aiortc's packetiser as av.Packet."""
+    """Pre-encoded packets (Opus or VP8) handed to aiortc's packetiser as av.Packet, each audio
+    packet with the RFC 6464 level its writer gave (aiortc measures only frames it encodes)."""
 
     def __init__(self, kind: str) -> None:
         super().__init__()
         self.kind = kind
         self._queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=256)
+        self._level: int | None = None
 
-    def put(self, data: bytes, pts: int, time_base: fractions.Fraction) -> None:
+    def put(
+        self, data: bytes, pts: int, time_base: fractions.Fraction, level: int | None = None
+    ) -> None:
         packet = av.Packet(data)
         packet.pts = pts
         packet.time_base = time_base
         if self._queue.full():
             # Nothing drains the queue yet (connecting, or recovering): keep the newest frames.
             self._queue.get_nowait()
-        self._queue.put_nowait(packet)
+        self._queue.put_nowait((packet, level))
 
     async def recv(self) -> Any:
         if self.readyState != "live":
             raise MediaStreamError
-        return await self._queue.get()
+        packet, self._level = await self._queue.get()
+        return packet
+
+    def level(self) -> int | None:
+        """The level of the packet ``recv`` returned last: the sender sends it with that packet."""
+        return self._level
 
 
 class _I420VideoTrack(MediaStreamTrack):
@@ -510,6 +527,21 @@ class _I420VideoTrack(MediaStreamTrack):
         return await self._queue.get()
 
 
+def audio_level(pcm: bytes) -> int:
+    """The RFC 6464 audio level of s16le PCM: -dBov of its RMS, 0 (loudest) to 127 (silence), as
+    the Go kit's ``AudioLevel``. Pass it with the Opus frame encoded from that PCM
+    (``AudioPublisher.write_opus``)."""
+    samples = array.array("h", pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    if not samples:
+        return 127
+    rms = math.sqrt(math.fsum(sample * sample for sample in samples) / len(samples)) / 32768
+    if rms <= 0:
+        return 127
+    return max(0, min(127, math.floor(-20 * math.log10(rms) + 0.5)))
+
+
 class AudioPublisher:
     """An outbound audio track: raw PCM (encoded by aiortc) or pre-encoded Opus frames."""
 
@@ -533,11 +565,14 @@ class AudioPublisher:
             raise ParticipantError("this publisher sends pre-encoded Opus")
         return self._pcm.enqueue(pcm, sample_rate, channels)
 
-    def write_opus(self, frame: bytes, duration_ms: int = 20) -> None:
-        """Send one encoded Opus frame (after use_encoded)."""
+    def write_opus(self, frame: bytes, duration_ms: int = 20, *, level: int | None = None) -> None:
+        """Send one encoded Opus frame (after use_encoded). ``level`` is the RFC 6464 audio level
+        of the PCM it encodes (``audio_level``: 0 loudest, 127 silence), sent with the frame
+        (``ssrc-audio-level``): the session finds its active speakers from it, so frames sent
+        without one never make this participant a speaker."""
         if self._encoded is None:
             raise ParticipantError("call use_encoded() before publishing to send Opus frames")
-        self._encoded.put(frame, self._encoded_pts, fractions.Fraction(1, 48000))
+        self._encoded.put(frame, self._encoded_pts, fractions.Fraction(1, 48000), level)
         self._encoded_pts += duration_ms * 48
 
     def interrupt(self) -> None:
@@ -707,8 +742,11 @@ class Publication:
         for publisher, kind in ((self.audio, "audio"), (self.video, "video")):
             if publisher is None:
                 continue
-            transceiver = pc.addTransceiver(publisher.track, direction="sendonly")
+            track = publisher.track
+            transceiver = pc.addTransceiver(track, direction="sendonly")
             _prefer_codecs(transceiver, kind, e2ee)
+            if kind == "audio" and isinstance(track, _EncodedTrack):
+                hook_audio_level(transceiver.sender, track.level)
             if e2ee:
                 codec = "opus" if kind == "audio" else "vp8"
                 if codec not in self._senders:
@@ -2047,6 +2085,7 @@ __all__: Sequence[str] = (
     "VideoFrameData",
     "VideoOptions",
     "VideoPublisher",
+    "audio_level",
     "connect",
     "static_token",
 )

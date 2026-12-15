@@ -1,4 +1,4 @@
-"""Encoded-frame hooks for aiortc (beam-sframe-v1 on server participants).
+"""Encoded-frame hooks for aiortc on server participants: beam-sframe-v1 and audio levels.
 
 aiortc has no encoded-transform API. SFrame must wrap the whole encoded frame, before
 packetisation on send and after reassembly on receive, so these hooks sit exactly there:
@@ -9,6 +9,9 @@ packetisation on send and after reassembly on receive, so these hooks sit exactl
 - receiver: the queue between the jitter buffer and the decoder thread is replaced by one that
   unprotects each reassembled frame, hands it to the encoded-frame callback and forwards it to the
   decoder (or drops it when decoding is off).
+- audio level: aiortc measures the RFC 6464 level only of raw frames it encodes, so a
+  pre-encoded audio frame gets the level its writer gave (``AudioPublisher.write_opus``), which
+  the sender writes as ``ssrc-audio-level``. The SFU finds active speakers from that extension.
 
 Both touch private aiortc attributes; a release without them is refused with a clear error.
 """
@@ -38,7 +41,7 @@ Unprotect = Callable[[str, bytes, int], "bytes | None"]
 # The hooks rely on aiortc internals checked against this minor release only.
 TESTED_AIORTC = (1, 16)
 _UNSUPPORTED = (
-    f"aiortc {aiortc.__version__} is not supported by the beam-sframe-v1 hooks: install aiortc>=1.16,<1.17 "
+    f"aiortc {aiortc.__version__} is not supported by the encoded-frame hooks: install aiortc>=1.16,<1.17 "
     "(the release they were checked against)"
 )
 
@@ -174,5 +177,23 @@ def hook_sender(sender: RTCRtpSender, protect: Protect) -> None:
             encoded.payloads = Vp8Encoder._packetize(protected, descriptor.picture_id or 0)
             return encoded
         return None  # e2ee sessions carry Opus and VP8 only (spec 7.4)
+
+    sender._next_encoded_frame = next_encoded_frame  # type: ignore[method-assign]
+
+
+def hook_audio_level(sender: RTCRtpSender, level: Callable[[], int | None]) -> None:
+    """Give every pre-encoded audio frame of a sender the RFC 6464 level ``level`` returns for it
+    (0 loudest … 127 silence; None sends none)."""
+    _check_version()
+    if not hasattr(sender, "_next_encoded_frame"):
+        raise RuntimeError(_UNSUPPORTED)
+    original = sender._next_encoded_frame
+
+    async def next_encoded_frame(codec: Any) -> Any:
+        encoded = await original(codec)
+        current = level()
+        if encoded is not None and current is not None:
+            encoded.audio_level = -current  # aiortc keeps dBov, 0 … -127
+        return encoded
 
     sender._next_encoded_frame = next_encoded_frame  # type: ignore[method-assign]

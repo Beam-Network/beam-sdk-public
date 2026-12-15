@@ -697,6 +697,18 @@ export class MediaWorld {
   iceDelayMs = 0;
   /** Time a connection whose credentials do not match keeps checking before it fails. */
   iceFailMs = 1_000;
+  /** The session's protection and delivery profile, as join responses carry them. */
+  protection: Record<string, unknown> = {
+    mode: "public",
+    frame_scheme: null,
+    key_provider: null,
+    segment_encryption: null,
+  };
+  deliveryProfile: "interactive" | "stage" = "interactive";
+  /** S85: the `recording_key` publish and admin joins carry (a recorded e2ee session); null for none. */
+  recordingKey: { public_key: string; recording_key_id: string; url: string } | null = null;
+  /** Bodies POSTed to the recording key URL (sealed key epochs). */
+  readonly sealedPosts: Record<string, unknown>[] = [];
   #restore: (() => void) | undefined;
 
   constructor() {
@@ -767,6 +779,10 @@ export class MediaWorld {
     if (url.origin === DIRECTORY_URL)
       return this.#join(JSON.parse(String(init.body)) as Record<string, unknown>, token);
     if (url.pathname.endsWith("/beacons")) return new Response(null, { status: 204 });
+    if (this.recordingKey && url.toString() === this.recordingKey.url && method === "POST") {
+      this.sealedPosts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return new Response(null, { status: 204 });
+    }
     const placement = this.placements.find((item) => item.host === url.hostname);
     if (!placement || !placement.alive) throw new TypeError("fetch failed: ECONNREFUSED");
     const claims = parseTokenUnverified(token);
@@ -866,16 +882,21 @@ export class MediaWorld {
       schema_version: "media-join/v1",
       session_id: SESSION_ID,
       project_id: PROJECT_ID,
-      delivery_profile: "interactive",
+      delivery_profile: this.deliveryProfile,
       role: claims.role,
       identity: claims.identity,
       topology_epoch: this.epoch,
       expires_at_ms: Date.now() + 240_000,
-      protection: { mode: "public", frame_scheme: null, key_provider: null, segment_encryption: null },
-      rtc: { publish: [endpoint("whip")], subscribe: [endpoint("whep")], ice_servers: [] },
+      protection: this.protection,
+      rtc: {
+        publish: claims.role === "subscribe" ? [] : [endpoint("whip")],
+        subscribe: [endpoint("whep")],
+        ice_servers: [],
+      },
       hls: null,
       beacon: { url: "https://directory.test/v1/media/beacons", interval_ms: 600_000 },
       ...receipts,
+      ...(this.recordingKey && claims.role !== "subscribe" ? { recording_key: this.recordingKey } : {}),
     });
   }
 
@@ -906,6 +927,7 @@ export async function publishToken(
   identity: string,
   tracks?: ("camera" | "microphone")[],
   kind?: "human" | "bot",
+  role: "publish" | "subscribe" = "publish",
 ): Promise<string> {
   const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"])) as CryptoKeyPair;
   const now = Math.floor(Date.now() / 1000);
@@ -915,7 +937,7 @@ export async function publishToken(
       kid: "test-key",
       project: PROJECT_ID,
       session: SESSION_ID,
-      role: "publish",
+      role,
       identity,
       ...(tracks ? { tracks } : {}),
       ...(kind ? { kind } : {}),

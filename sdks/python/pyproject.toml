@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "beam-network-sdk"
-version = "0.17.0"
+version = "0.18.0"
 description = "Client SDK for the BEAM decentralized data pipeline"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -59,11 +59,13 @@ media-rtc = [
     "beam-network-sdk[media]",
     "aiortc>=1.16.0,<1.17",
 ]
-# The bot kit (beam_network_sdk.media.bot): media-rtc plus numpy (BSD-3-Clause) for mixing.
+# The bot kit (beam_network_sdk.media.bot): media-rtc plus numpy (BSD-3-Clause) for mixing and
+# certifi (MPL-2.0) for the CA bundle its HTTPS and RTMPS sources are checked against.
 # Same PyAV licence note as media-rtc.
 media-bot = [
     "beam-network-sdk[media-rtc]",
     "numpy>=1.24,<3.0",
+    "certifi>=2023.7.22",
 ]
 # Local speech to text for the kit's ai brick: faster-whisper (MIT; CTranslate2 MIT, tokenizers
 # and huggingface-hub Apache-2.0, onnxruntime MIT).
@@ -77,6 +79,7 @@ dev = [
     "cryptography>=42.0,<47.0",
     "aiortc>=1.16.0,<1.17; python_version >= '3.11'",
     "numpy>=1.24,<3.0",
+    "certifi>=2023.7.22",
     "pytest>=8.0",
     "ruff>=0.4.0",
     "mypy>=1.10",

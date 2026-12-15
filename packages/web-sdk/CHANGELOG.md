@@ -1,5 +1,95 @@
 # Changelog
 
+## 0.4.0
+
+### Security
+
+- A publisher of a recorded `e2ee` session seals its key epochs only to a recording key the page
+  pinned or approved. Before, it sealed them to whatever `recording_key` the join response
+  carried, so whoever could add one to a join (Beam Core, the directory, or the server that
+  created the session) received every publisher's base keys and could read the call. The same
+  check runs for the first join, a re-join and a stage listener's promotion.
+
+### Added
+
+- `e2ee.recording` (`E2eeRecordingOptions`): `expectedKey` (the recording public key, 32 bytes
+  or B64URL, as `recording.public_key`), `approve(key)` (`true` seals to `key`; called once per
+  key, the join waits for it) and `onRefused`. With both `expectedKey` and `approve`, both must
+  agree. `memberMediaAccess` takes `recording` and passes it on.
+- Session event `e2ee.recording_key_refused` (`RecordingKeyRefused`: `sessionId`, `publicKey`,
+  `recordingKeyId`, `reason`): `not_configured`, `mismatch`, `rejected` or `invalid` (a
+  `recording_key_id` that is not its key's). Reported once per key, and logged at `warn` with the
+  `recording_key_id` only.
+
+### Changed
+
+- Breaking: sealing is no longer automatic. A publisher of a recorded `e2ee` session that passes
+  neither `expectedKey` nor `approve` seals nothing (`not_configured`), and its media cannot be
+  played from the recording. Pass `e2ee.recording` to keep recording such sessions.
+
+## 0.3.0
+
+### Added
+
+- `Player` options `intro` and `outro`: a recording plays between the app's own clips (branded
+  opening and closing slides, for example) on one timeline. Each clip is a pair of VOD fMP4 HLS
+  media playlists, `{ video, audio }`. The player composes every media playlist of the recording
+  as intro, discontinuity, recording, discontinuity, outro, so the seek bar, `currentTime` and
+  `seekTo` cover the clips. Clip objects are fetched straight from the app's URLs, with no edge
+  steering, token, manifest check or receipt; every Beam object is still verified against the
+  packager's signed manifest. `Player.load` rejects with `invalid_request` for a live session
+  or a clip playlist that is missing, malformed, or whose audio and video do not line up.
+- `E2eeRecordingPlayer` plays end-to-end encrypted recordings (S85): a recorded `e2ee` session's
+  SFrame frames as Beam stored them. It joins with `transport: "record"`, reads `recording.json`,
+  the signed index pages, the timeline and the frame chunks from the ranked edges with the media
+  token on every `GET`, and checks each object against the record node's signed index (failover to
+  the next edge, `integrity.failed`). It unseals each epoch's keys with `privateKey` or an `unseal`
+  function, keeping the entry whose key authenticates frames; decrypts with one SFrame receiver per
+  codec; decodes with WebCodecs; draws the composition's layout on a canvas (grid of nine, screen
+  share beside a strip of four, initials while a camera is off, name tags from `nameOf`, else
+  `Guest`); mixes the audio with WebAudio; seeks from the previous key frame; stitches record node
+  generations by time, dropping repeated frames; and plays `intro` and `outro` clips.
+  `exportTrack(trackId)` gives one track as WebM, not re-encoded. `e2eeRecordingSupport()` says
+  whether the browser can play them. Exported from `./player`, `./media`, the root and `window.Beam`.
+- Publishers of a recorded `e2ee` session (their join carries `recording_key`) seal each key epoch's
+  base key to the recording key and post it to the join's `recording_key.url` (the Media API's
+  `/v1/media/recording-keys`) with their media token, retrying `429` (after `Retry-After`), `5xx`
+  and network failures with backoff. A stage listener promoted to speak starts sealing once its
+  publish join carries `recording_key`: it fetches its key document again, so the epochs it
+  already holds are sealed too.
+
+### Changed
+
+- `connect` returns an `E2eeRecordingPlayer` for an end-to-end encrypted recording (`MediaSession`
+  includes it); give it `canvas` and `privateKey` or `unseal`. `Player` refuses such a token with
+  `invalid_request`.
+- Media contracts S85. `listRecordings` and `getRecording`
+  (`@beam-network/web-sdk-server`) read each recording's `format` (`hls` or `sframe`) and, for
+  `sframe`, its `public_key` and `recording_key_id`; `createSession` takes `recording.public_key`.
+
+## 0.2.2
+
+### Fixed
+
+- `listRecordings` and `getRecording` (`@beam-network/web-sdk-server`) accept recordings with
+  `purged_at`: when Beam purged a deleted recording's files from its store, null until then.
+  Earlier versions refuse every recording that carries it (`invalid_response`).
+- `verifyMediaWebhook` and `createMediaWebhookHandler` (`@beam-network/web-sdk-server`) accept
+  `recording.deleted`, sent once a deleted recording's files are purged.
+
+### Changed
+
+- `ladderNeedsEncoder` (`@beam-network/web-sdk-server`) is false for a CPU ladder: at most two
+  H.264 video renditions of at most 1280×720 and 30 fps, which Beam encodes without a GPU.
+
+## 0.2.1
+
+### Fixed
+
+- `verifyMediaWebhook` (`@beam-network/web-sdk-server`) and the contract schemas accept
+  `session.ended` with reason `credits_exhausted`, sent when Beam ends a session because its
+  payer's credit no longer covers its media spend.
+
 ## 0.2.0
 
 ### Fixed

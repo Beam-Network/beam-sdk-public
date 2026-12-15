@@ -1,0 +1,11 @@
+[package]
+name = "beam-agent-api-codegen"
+version = "0.0.0"
+edition = "2021"
+description = "Generates the Agent API models, operation table and client methods of beam-network-sdk from specs/agent-api/openapi.json."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "beam-agent-api-codegen"
+path = "src/main.rs"

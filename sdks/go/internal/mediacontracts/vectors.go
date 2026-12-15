@@ -81,6 +81,7 @@ func CheckVectors(dir string) *VectorReport {
 		"beam-media-receipt-v1.json":        checkReceipts,
 		"beam-media-proof-v1.json":          checkProofs,
 		"media-playback-tag-v1.json":        checkPlaybackTags,
+		"beam-media-record-v1.json":         checkRecord,
 	}
 	for name, run := range runs {
 		func() {
@@ -360,6 +361,13 @@ func checkTopology(dir string, report *VectorReport) error {
 			Topology   any    `json:"topology"`
 			ExpectPath string `json:"expect_path"`
 		} `json:"invalid"`
+		Ladders []struct {
+			Name            string          `json:"name"`
+			Ladder          TranscodeLadder `json:"ladder"`
+			NeedsEncoder    bool            `json:"needs_encoder"`
+			CPULadder       bool            `json:"cpu_ladder"`
+			EncoderSessions int             `json:"encoder_sessions"`
+		} `json:"ladders"`
 	}
 	if err := load(dir, "media-topology-v1.json", &file); err != nil {
 		return err
@@ -380,6 +388,18 @@ func checkTopology(dir string, report *VectorReport) error {
 		}
 		if issue.Path != vector.ExpectPath {
 			report.fail("topology invalid/%s: first issue at %q (%s), want %q", vector.Name, issue.Path, issue.Message, vector.ExpectPath)
+		}
+	}
+	for _, vector := range file.Ladders {
+		report.count("topology")
+		if err := ValidateLadder(vector.Ladder); err != nil {
+			report.fail("topology ladder/%s: %v", vector.Name, err)
+			continue
+		}
+		needs, cpu, sessions := LadderNeedsEncoder(&vector.Ladder), IsCPULadder(&vector.Ladder), LadderEncoderSessions(&vector.Ladder)
+		if needs != vector.NeedsEncoder || cpu != vector.CPULadder || sessions != vector.EncoderSessions {
+			report.fail("topology ladder/%s: needs_encoder %t, cpu_ladder %t, encoder_sessions %d; want %t, %t, %d",
+				vector.Name, needs, cpu, sessions, vector.NeedsEncoder, vector.CPULadder, vector.EncoderSessions)
 		}
 	}
 	return nil
@@ -1067,7 +1087,9 @@ var wireTypes = map[string]func() any{
 	"node_recording": func() any { return &NodeRecording{} }, "recording_file": func() any { return &RecordingFile{} },
 	"node_offer_request": func() any { return &MediaNodeOfferRequest{} }, "node_offer_request_ack": func() any { return &MediaAck{} },
 	"ladder_request": func() any { return &LadderRequest{} },
-	"media_channel":  func() any { return &MediaChannel{} }, "media_channel_list": func() any { return &MediaChannelList{} },
+	"recording":      func() any { return &Recording{} }, "create_session_request": func() any { return &CreateSessionRequest{} },
+	"recording_key_post": func() any { return &RecordingKeyPost{} },
+	"media_channel":      func() any { return &MediaChannel{} }, "media_channel_list": func() any { return &MediaChannelList{} },
 	"create_channel_request": func() any { return &CreateChannelRequest{} }, "update_channel_request": func() any { return &UpdateChannelRequest{} },
 	"receipt_post": func() any { return &ReceiptPost{} }, "hls_receipt_post": func() any { return &HLSReceiptPost{} },
 	"usage_row": func() any { return &UsageRow{} }, "detailed_usage_row": func() any { return &DetailedUsageRow{} },
@@ -1099,7 +1121,23 @@ func wireGoValid(target any) error {
 		if err := ValidateJoinReceipts(*typed); err != nil {
 			return err
 		}
+		if err := ValidateJoinRecord(*typed); err != nil {
+			return err
+		}
 		return ValidateJoinManifestKeys(*typed)
+	case *Recording:
+		return ValidateRecording(*typed)
+	case *MediaSession:
+		if err := ValidateMediaSession(*typed); err != nil {
+			return err
+		}
+		if typed.Ladder != nil {
+			return ValidateLadder(*typed.Ladder)
+		}
+	case *CreateSessionRequest:
+		return ValidateCreateSessionRequest(*typed)
+	case *RecordingKeyPost:
+		return ValidateRecordingKeyPost(*typed)
 	case *BucketSignResponse:
 		if !ValidBucketSignResponse(*typed) {
 			return ErrBucketAccess
@@ -1158,10 +1196,6 @@ func wireGoValid(target any) error {
 		return ValidateCreateChannelRequest(*typed)
 	case *UpdateChannelRequest:
 		return ValidateUpdateChannelRequest(*typed)
-	case *MediaSession:
-		if typed.Ladder != nil {
-			return ValidateLadder(*typed.Ladder)
-		}
 	case *RoomChannelMediaSettings:
 		if typed.Ladder != nil {
 			return ValidateLadder(*typed.Ladder)
@@ -1336,7 +1370,8 @@ func checkWire(dir string, report *VectorReport) error {
 		case "bucket_access", "node_recording", "bucket_sign_request", "bucket_sign_response", "recording_file", "join_response",
 			"session_event", "node_offer_request", "node_offer_request_ack", "api_error", "capacity_report_ack", "usage_report_ack",
 			"session_event_ack", "cert_request_ack", "ladder_request", "stream_key", "media_channel", "media_channel_list", "create_channel_request", "update_channel_request",
-			"webhook_body", "receipt_post", "hls_receipt_post", "hls_receipt_answer", "usage_report_v2_message", "detailed_usage_row", "detailed_usage_answer":
+			"webhook_body", "receipt_post", "hls_receipt_post", "hls_receipt_answer", "usage_report_v2_message", "detailed_usage_row", "detailed_usage_answer",
+			"recording", "media_session", "create_session_request", "recording_key_post":
 		default:
 			continue
 		}

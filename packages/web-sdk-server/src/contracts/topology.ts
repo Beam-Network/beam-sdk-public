@@ -18,11 +18,11 @@ export const TOPOLOGY_MAX_DENY_IDENTITIES = 500;
 export const TOPOLOGY_MAX_CHILDREN = 256;
 export type DeliveryProfile = typeof DELIVERY_PROFILES[number];
 
-export const NODE_ROLES = ["sfu", "relay", "ingest", "transcode", "package", "shield", "edge"] as const;
+export const NODE_ROLES = ["sfu", "relay", "ingest", "transcode", "package", "shield", "edge", "record"] as const;
 export type NodeRole = typeof NODE_ROLES[number];
 
 /** room.media workload profiles of topology nodes (section 4). */
-export const MEDIA_NODE_PROFILES = ["interactive-sfu-v2", "relay-v1", "ingest-v1", "transcode-v1", "package-llhls-v1", "edge-http-v1"] as const;
+export const MEDIA_NODE_PROFILES = ["interactive-sfu-v2", "relay-v1", "ingest-v1", "transcode-v1", "package-llhls-v1", "edge-http-v1", "record-sframe-v1"] as const;
 export type MediaNodeProfile = typeof MEDIA_NODE_PROFILES[number];
 
 export const ROLE_PROFILES: Record<NodeRole, MediaNodeProfile> = {
@@ -33,6 +33,7 @@ export const ROLE_PROFILES: Record<NodeRole, MediaNodeProfile> = {
 	package: "package-llhls-v1",
 	shield: "edge-http-v1",
 	edge: "edge-http-v1",
+	record: "record-sframe-v1",
 };
 
 /** Capability an orchestrator advertises, and a node workload requires, per role. */
@@ -44,9 +45,13 @@ export const ROLE_CAPABILITIES: Record<NodeRole, string> = {
 	package: "room.media.package.v1",
 	shield: "room.media.shield.v1",
 	edge: "room.media.edge.v1",
+	record: "room.media.record.v1",
 };
 
-/** Worker role an operator enables (capacity reports, PRISM), per node role. */
+/**
+ * Worker role an operator enables (capacity reports, PRISM), per node role. A `record` node runs on `media.package`
+ * Workers that list the feature `media_record` (S85): operators enable no new role.
+ */
 export const WORKER_ROLES: Record<NodeRole, string> = {
 	sfu: "media.sfu",
 	relay: "media.relay",
@@ -55,8 +60,9 @@ export const WORKER_ROLES: Record<NodeRole, string> = {
 	package: "media.package",
 	shield: "media.shield",
 	edge: "media.edge",
+	record: "media.package",
 };
-export const WORKER_ROLE_NAMES = Object.values(WORKER_ROLES);
+export const WORKER_ROLE_NAMES = [...new Set(Object.values(WORKER_ROLES))];
 
 export const ENDPOINT_KINDS = ["whip", "whep", "hls", "pull", "rtmp", "rtmps", "srt"] as const;
 export type EndpointKind = typeof ENDPOINT_KINDS[number];
@@ -69,17 +75,19 @@ export const ROLE_ENDPOINT_KINDS: Record<NodeRole, readonly EndpointKind[]> = {
 	package: ["hls"],
 	shield: ["hls"],
 	edge: ["hls"],
+	record: [],
 };
 
 /** Allowed parent role -> child roles of a link. */
 export const LINK_ROLES: Record<NodeRole, readonly NodeRole[]> = {
-	sfu: ["relay", "transcode"],
+	sfu: ["relay", "transcode", "record"],
 	relay: ["relay"],
 	ingest: ["transcode"],
 	transcode: ["package"],
 	package: ["shield", "edge"],
 	shield: ["edge"],
 	edge: [],
+	record: [],
 };
 
 const ENDPOINT_SCHEMES: Record<EndpointKind, string> = { whip: "https", whep: "https", hls: "https", pull: "https", rtmp: "rtmp", rtmps: "rtmps", srt: "srt" };
@@ -99,6 +107,8 @@ const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 const int = (min: number, max = Number.MAX_SAFE_INTEGER) => z.number().int().min(min).max(max);
 /** Unpadded base64url of a 32-byte Ed25519 public key. */
 export const ed25519KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine((value) => decodeB64url(value)?.length === 32, "invalid format");
+/** Unpadded base64url of a 32-byte X25519 public key (RFC 7748): a recording key (S85, 9.14). */
+export const x25519KeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine((value) => decodeB64url(value)?.length === 32, "invalid format");
 
 export const tokenKeySchema = z.object({
 	kid: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
@@ -277,11 +287,44 @@ export function isSourceLadder(ladder: TranscodeLadder | null | undefined): bool
 }
 
 /**
+ * CPU ladders (S75): the most a transcode node encodes on the CPU. Every encoded video rendition is H.264 at most
+ * 1280x720 (either orientation) and 30 fps, and there are at most two.
+ */
+export const CPU_LADDER_MAX_LONG_SIDE = 1_280;
+export const CPU_LADDER_MAX_SHORT_SIDE = 720;
+export const CPU_LADDER_MAX_FPS = 30;
+export const CPU_LADDER_MAX_VIDEO_RENDITIONS = 2;
+
+/**
+ * Whether a ladder is a CPU ladder (S75): it encodes video, and every encoded video rendition fits the CPU
+ * limits above. Its transcode node encodes on the CPU (OpenH264), on any transcode Worker with CPU headroom, and
+ * never holds an NVENC session, even on a Worker that has some (section 10).
+ */
+export function isCpuLadder(ladder: TranscodeLadder | null | undefined): boolean {
+	const encoded = ladder?.video.filter((rendition) => rendition.passthrough !== true) ?? [];
+	return encoded.length > 0 && encoded.length <= CPU_LADDER_MAX_VIDEO_RENDITIONS && encoded.every((rendition) =>
+		rendition.codec === "h264" &&
+		Math.max(rendition.width, rendition.height) <= CPU_LADDER_MAX_LONG_SIDE &&
+		Math.min(rendition.width, rendition.height) <= CPU_LADDER_MAX_SHORT_SIDE &&
+		rendition.fps_max <= CPU_LADDER_MAX_FPS);
+}
+
+/**
  * Whether a transcode node of this ladder needs a GPU encoder (NVENC): it encodes at least one video
- * rendition. A source ladder does not; Core places its transcode node on any transcode Worker (section 10).
+ * rendition and is not a CPU ladder (S75). A source ladder, an audio-only ladder and a CPU ladder do not; Core
+ * places their transcode node on any transcode Worker (section 10).
  */
 export function ladderNeedsEncoder(ladder: TranscodeLadder | null | undefined): boolean {
-	return ladder?.video.some((rendition) => rendition.passthrough !== true) ?? false;
+	return (ladder?.video.some((rendition) => rendition.passthrough !== true) ?? false) && !isCpuLadder(ladder);
+}
+
+/**
+ * The NVENC sessions a transcode node of this ladder holds (section 10): one per encoded video rendition when the
+ * ladder needs an encoder, else 0. Core and orchestrators count capacity with it.
+ */
+export function ladderEncoderSessions(ladder: TranscodeLadder | null | undefined): number {
+	if (!ladderNeedsEncoder(ladder)) return 0;
+	return ladder!.video.filter((rendition) => rendition.passthrough !== true).length;
 }
 
 /**
@@ -411,7 +454,7 @@ export const mediaTopologySchema = z.object({
 	if (topology.project_id === null && topology.room === null) return fail(["project_id"], "a topology names a project, a room or both");
 	if (topology.expires_at_ms <= topology.issued_at_ms) return fail(["expires_at_ms"], "expires_at_ms must be after issued_at_ms");
 	const roles = new Map<string, NodeRole>();
-	const counts: Record<NodeRole, number> = { sfu: 0, relay: 0, ingest: 0, transcode: 0, package: 0, shield: 0, edge: 0 };
+	const counts: Record<NodeRole, number> = { sfu: 0, relay: 0, ingest: 0, transcode: 0, package: 0, shield: 0, edge: 0, record: 0 };
 	for (const [index, node] of topology.nodes.entries()) {
 		if (roles.has(node.node_id)) return fail(["nodes", index, "node_id"], "duplicate node_id");
 		roles.set(node.node_id, node.role);
@@ -463,16 +506,23 @@ export const mediaTopologySchema = z.object({
 		return fail(["nodes"], "vod: one package, shields and edges only");
 	}
 	if (counts.package > 1) return fail(["nodes"], "at most one package node");
-	if ((counts.transcode > 0 || counts.package > 0) && topology.ladder === null) return fail(["ladder"], "transcode and package nodes need a ladder");
+	// The vod topology of an SFrame recording (S85) serves ciphertext objects as stored: no ladder, no packaging.
+	const sframeVod = delivery === "vod" && topology.protection.mode === "e2ee";
+	if (sframeVod && (topology.ladder !== null || topology.packaging !== null)) return fail(["ladder"], "an SFrame recording has no ladder or packaging");
+	if (!sframeVod && (counts.transcode > 0 || counts.package > 0) && topology.ladder === null) return fail(["ladder"], "transcode and package nodes need a ladder");
 	if (isSourceLadder(topology.ladder) && delivery !== "broadcast" && delivery !== "vod") return fail(["ladder"], "a source ladder is for broadcasts and their recordings");
-	if (counts.package > 0 && topology.packaging === null) return fail(["packaging"], "a package node needs packaging");
+	if (!sframeVod && counts.package > 0 && topology.packaging === null) return fail(["packaging"], "a package node needs packaging");
 	if (counts.ingest > 0 && topology.ingest === null) return fail(["ingest"], "an ingest node needs ingest settings");
 	if (topology.ladder && topology.packaging && topology.packaging.segment_ms % topology.ladder.gop_ms !== 0) {
 		return fail(["packaging", "segment_ms"], "segment_ms must be a multiple of gop_ms");
 	}
-	if (topology.protection.mode === "e2ee" && counts.ingest + counts.transcode + counts.package + counts.shield + counts.edge > 0) {
+	if (topology.protection.mode === "e2ee" && !sframeVod && counts.ingest + counts.transcode + counts.package + counts.shield + counts.edge > 0) {
 		return fail(["protection", "mode"], "e2ee sessions have no ingest, transcode, package, shield or edge node");
 	}
+	if (counts.record > 0 && (topology.protection.mode !== "e2ee" || (delivery !== "interactive" && delivery !== "stage"))) {
+		return fail(["nodes"], "a record node is for e2ee interactive and stage sessions");
+	}
+	if (counts.record > 1) return fail(["nodes"], "at most one record node");
 	if (topology.protection.mode === "protected" && full && counts.package === 0) return fail(["protection", "mode"], "protected needs a package node");
 });
 export type MediaTopology = z.infer<typeof mediaTopologySchema>;

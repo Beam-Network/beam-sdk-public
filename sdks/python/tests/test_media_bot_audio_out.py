@@ -10,7 +10,12 @@ import unittest
 
 import av
 import numpy as np
+from aiortc.rtcrtpparameters import RTCRtpHeaderExtensionParameters, RTCRtpParameters
+from aiortc.rtcrtpsender import RTCEncodedFrame
+from aiortc.rtp import HeaderExtensionsMap, RtpPacket
 from media_bot_fakes import FakeParticipant
+
+from beam_network_sdk.media._aiortc_sframe import hook_audio_level
 
 from beam_network_sdk.media.bot._pcm import FRAME_SAMPLES, to_float
 from beam_network_sdk.media.bot.audio_out import (
@@ -26,6 +31,7 @@ from beam_network_sdk.media.bot.audio_out import (
     soft_limit,
 )
 from beam_network_sdk.media.bot.sources import ArraySource
+from beam_network_sdk.media.participant import AudioPublisher, audio_level
 
 
 def constant(level: float, seconds: float = 2.0) -> ArraySource:
@@ -221,6 +227,8 @@ class AudioOutputTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(participant.publisher.packets), 5)
         self.assertTrue(all(duration == 20 for _, duration in participant.publisher.packets))
         self.assertTrue(all(toc(packet)[1] for packet, _ in participant.publisher.packets))
+        # Each frame goes out with its level: 0.3 of full scale is -10 dBov.
+        self.assertEqual(participant.publisher.levels, [10] * 5)
         clip = await out.say(b"\x10\x27" * 2400, sample_rate=24_000)  # 100 ms
         out.tick()
         self.assertTrue(out.talking)
@@ -257,6 +265,54 @@ class AudioOutputTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(mixer.speech_active)
         participant.emit("active_speakers", [], None)
         self.assertFalse(mixer.speech_active)
+
+
+class AudioLevelTest(unittest.TestCase):
+    """RFC 6464 levels of s16le PCM, as the Go kit's AudioLevel computes them."""
+
+    @staticmethod
+    def square(amplitude: int, samples: int = 960) -> bytes:
+        return np.tile(np.array([amplitude, -amplitude], dtype="<i2"), samples // 2).tobytes()
+
+    def test_levels_from_full_scale_to_silence(self) -> None:
+        self.assertEqual(audio_level(self.square(32767)), 0)
+        self.assertEqual(audio_level(self.square(16384)), 6)
+        self.assertEqual(audio_level(self.square(328)), 40)
+        self.assertEqual(audio_level(self.square(1)), 90)
+        self.assertEqual(audio_level(bytes(1920)), 127)
+        self.assertEqual(audio_level(b""), 127)
+
+
+class EncodedAudioLevelTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_written_level_goes_out_as_the_audio_level_extension(self) -> None:
+        publisher = AudioPublisher("microphone", send_silence=False)
+        publisher.use_encoded()
+        track = publisher.track
+
+        class Sender:
+            """aiortc's RTCRtpSender: each encoded frame comes from one packet of its track, and
+            a pre-encoded one has no level of its own."""
+
+            async def _next_encoded_frame(self, codec: object) -> RTCEncodedFrame:
+                packet = await track.recv()
+                return RTCEncodedFrame([bytes(packet)], 0, None)
+
+        sender = Sender()
+        hook_audio_level(sender, track.level)  # type: ignore[arg-type, attr-defined]
+        publisher.write_opus(b"\xf8\xff\xfe", level=30)
+        publisher.write_opus(b"\xf8\xff\xfe")
+        first = await sender._next_encoded_frame(None)
+        second = await sender._next_encoded_frame(None)
+        self.assertEqual(first.audio_level, -30)
+        self.assertIsNone(second.audio_level)
+
+        # On the wire as aiortc's send loop writes it: ssrc-audio-level carries 30.
+        ids = HeaderExtensionsMap()
+        uri = "urn:ietf:params:rtp-hdrext:ssrc-audio-level"
+        ids.configure(RTCRtpParameters(headerExtensions=[RTCRtpHeaderExtensionParameters(2, uri)]))
+        packet = RtpPacket(payload_type=111, sequence_number=1, timestamp=0)
+        packet.extensions.audio_level = (False, -first.audio_level)
+        self.assertEqual(RtpPacket.parse(packet.serialize(ids), ids).extensions.audio_level, (False, 30))
 
 
 class PcmSourceTest(unittest.TestCase):

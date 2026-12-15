@@ -209,6 +209,8 @@ const ROLE_TRANSPORTS: Record<typeof NODE_ROLES[number], readonly string[]> = {
 	package: ["hls", "child", "upstream"],
 	shield: ["hls", "child", "upstream"],
 	edge: ["hls", "child", "upstream"],
+	/** S85: a record node's one connection is its relay-mode subscription to the sfu. */
+	record: ["upstream"],
 };
 
 export const usageProofSchema = z.discriminatedUnion("type", [

@@ -227,6 +227,190 @@ route generation derived from the prepare key).
   by 1.5x from `poll_interval` (15 s) up to `max_poll_interval` (30 s). `close()` stops recovery,
   drains the connection and drops retained provider state.
 
+## The local agent: the Agent API (Rooms)
+
+`beam_network_sdk::agent_api` is the async (tokio) client of the Beam Agent API: the versioned
+HTTP API of the Beam agent running on the same machine (local API 14; contract in
+`specs/agent-api/openapi.json`). `BeamLocalAgentClient` has one method per operation of the
+contract, named after its `operationId` in snake case (`list_rooms`, `publish_message`,
+`stream_events`, …), plus `publish`, `listen`, `history`, `history_pages`, `whisper`,
+`capabilities`, `has_capability`, `connect_with_invitation` and `request` for any other route.
+`models` has one serde type per schema of the contract, with its JSON field names (a Rust
+keyword takes a trailing underscore: `type_`, `final_`). `AGENT_API_OPERATIONS` describes each
+operation: method, path, stability and capability.
+
+```rust
+use beam_network_sdk::agent_api::{models, BeamLocalAgentClient, ListenQuery};
+use futures_util::StreamExt;
+
+# async fn example() -> Result<(), beam_network_sdk::agent_api::AgentApiError> {
+let agent = BeamLocalAgentClient::new()?; // BEAM_AGENT_SOCKET, else ~/.beam/agent.sock
+let record = agent
+    .create_room(&models::CreateRoomRequest {
+        api_key: std::env::var("BEAM_API_KEY").unwrap_or_default(),
+        ..Default::default()
+    })
+    .await?;
+let room_id = record.room.map(|room| room.room_id).unwrap_or_default();
+let created = agent
+    .create_channel(
+        &room_id,
+        &models::CreateChannelRequest {
+            name: Some("chat".to_string()),
+            kind: Some("message".to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
+let channel_id = created.channel.map(|channel| channel.channel_id).unwrap_or_default();
+
+agent.publish(&room_id, &channel_id, "hello").await?;
+
+let query = ListenQuery { history: Some(true), ..Default::default() };
+let mut messages = agent.listen(&room_id, &channel_id, &query).await?;
+while let Some(message) = messages.next().await {
+    let message = message?;
+    println!("{:?}: {:?}", message.publisher.map(|member| member.display_name), message.text);
+}
+# Ok(())
+# }
+```
+
+| `BeamLocalAgentClientOptions` | Default | Meaning |
+| --- | --- | --- |
+| `socket_path` | `BEAM_AGENT_SOCKET`, else `~/.beam/agent.sock` | The agent's owner-only Unix socket. |
+| `url`, `app_token` | | The agent's loopback app listener (`http://127.0.0.1:8640`) and an app token, instead of the socket (`BeamLocalAgentClient::with_app_token`). Only plain `http` on a loopback host is accepted, with brackets only around an IPv6 literal (`http://[::1]:8640`). `localhost` must resolve to loopback addresses only, checked before each call, and the client connects to the addresses it checked. Proxies are never used: the token never leaves the machine. |
+| `client_name` | | `name/version`, sent as `Beam-Client` for the agent's logs. |
+| `timeout` | 120 s | How long a call waits for its answer (`None`: no limit). A stream's or download's timeout bounds only the wait for it to open. |
+
+The socket transport is Unix-only: on Windows, the agent's named pipe is not supported, a socket
+client fails with `LocalAgentUnavailable`, and the app listener is the way in.
+
+- **Calls.** A method returns an `AgentCall`, a future to `.await`: `.timeout(duration)` replaces
+  the client's timeout for that call, and `.idempotency_key(key)` names its key. An argument the
+  contract refuses (an empty or `/`-holding path segment, `.` or `..`, a `limit` below 1, a
+  request body over 1 MiB, a key on an operation that takes none) fails as
+  `AgentApiError::InvalidArgument` when it is awaited, before anything is sent. Each call opens
+  its own connection (HTTP/1.1 over `hyper`): the client is cheap to clone and holds nothing to
+  close.
+- **Negotiation.** Every call sends `Beam-Local-API-Min` and `Beam-Local-API-Max` (14), and never
+  `Beam-CLI-Version`.
+- **Requests and answers.** A request body is its type in `models`. A request schema that refuses
+  unknown fields is a struct that refuses them too, with Rust enums for its enumerations.
+  `PublishRequest` and `WhisperRequest` take exactly one of text or `payload_base64`, checked
+  before sending. `publish` takes text, bytes or a `Message` (`Message::text(..)` with retention,
+  persistence and envelope v2 fields); `whisper` takes text, bytes or a `WhisperRequest`. Answers
+  keep the fields added after the contract in `extra`; an array sent as `null` reads as empty (an
+  absent optional one as `None`); a one-field envelope (`{"rooms": [...]}`) is unwrapped; an
+  answer that is one of two schemas (`get_object_status`) is an enum of both, its variant the
+  schema whose fields it carries. A message or whisper's `data()` is its decoded payload.
+- **Changes and idempotency.** Each operation the contract gives an `Idempotency-Key` sends one: a
+  random key unless `.idempotency_key(..)` names it (`BeamLocalAgentClient::new_idempotency_key()`).
+  Send the same key again to retry the same change, promptly: the agent remembers a publish or
+  whisper key for about a minute. A failed change names its key in `error.idempotency_key()`
+  (`Timeout` too). A connection that breaks before the answer is a retryable `Unavailable`; for a
+  change the contract gives no key (`refresh_room`, …) it is not retryable: check its effect
+  before sending it again.
+- **Streams.** `listen`, `listen_whispers` and `stream_events` return an `AgentStream` once the
+  agent accepted the stream: a `futures::Stream` of results. Dropping it (or `close()`) closes the
+  connection. `ready()`, `retained()` and `history()` report the `Beam-Stream-Ready`,
+  `Beam-Listen-Retained` and `Beam-Listen-History` headers; `ended_by_agent()` says the agent
+  ended it without an error (listen again with `history` and `since` a little before the last
+  message seen). When the agent drops events for a slow reader, the event stream yields
+  `AgentApiError::StreamEnded`: open it again with `since: error.resume_since()`. A stream line off
+  the contract yields an `Api` error and ends the stream. Delivery is at least once: drop what was
+  handled by ID. `history_pages` is a `Stream` of every message of a channel's history, page after
+  page.
+- **Inbox consumers.** `read_event_inbox(consumer, &EventInboxQuery { wait, .. })` reads the next
+  batch of a durable consumer, its `wait` on top of the timeout;
+  `ack_event_inbox(consumer, &next_ack.into())` commits it, also for an empty batch.
+- **Capabilities.** An experimental operation checks that `GET /v1/status` lists its capability,
+  and fails with `AgentApiError::CapabilityUnavailable` without sending when it does not. A
+  capability missing from a status read earlier is checked against a fresh read before that
+  refusal, and a `501` or `503` answer makes the client read the status again. An app token
+  without the `status:read` scope cannot read the capabilities: the client then sends
+  experimental operations and the agent decides (`has_capability` fails with `PermissionDenied`
+  instead of guessing).
+- **Downloads.** `read_inbox_object(room_id, transfer_id, Some("bytes=0-1023"))` returns an
+  `ObjectDownload`: `status()`, `header(..)`, then `bytes()`, `chunk()` or as a `Stream`.
+- `connect_with_invitation` uses a route outside the contract (agent enrollment): it carries no
+  compatibility promise.
+
+The Room platform of the agent is the contract's experimental operations, each behind its
+capability (`btr.rooms` profiles, `room-streams/v1`, `btr.room.rpc`, `btr.room.state`,
+`btr.room.keeper`, `btr.room.db`, `btr.member.host.v1`, `btr.room.replicas.v1`):
+
+```rust
+use beam_network_sdk::agent_api::{models, BeamLocalAgentClient};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+# async fn example(agent: BeamLocalAgentClient, room_id: &str, member_id: &str)
+#     -> Result<(), Box<dyn std::error::Error>> {
+let input = models::StateSetInput {
+    value: serde_json::json!({"text": "hi"}),
+    if_absent: Some(true),
+    ..Default::default()
+};
+agent.set_state_key(room_id, "notes", "note/1", &input).await?;
+let call = models::CallInput {
+    method: "notes.count/v1".to_string(),
+    target_member_id: Some(member_id.to_string()),
+    ..Default::default()
+};
+let result = agent.call_method(room_id, &call).await?;
+println!("{:?}", result.final_.and_then(|event| event.payload));
+
+let open = models::StreamOpenRequest {
+    member_id: member_id.to_string(),
+    lane: "sync/v1".to_string(),
+    channel_id: None,
+};
+let mut stream = agent.open_room_stream(room_id, &open).await?;
+stream.write_all(b"hello").await?;
+stream.close_write().await?; // end of stream; keep reading the answer
+let mut answer = Vec::new();
+stream.read_to_end(&mut answer).await?;
+# Ok(())
+# }
+```
+
+- **Room streams.** `open_room_stream`, `accept_room_stream` (`None` when no stream came within
+  `wait_seconds`) and `connect_room_port` switch the connection to the stream's bytes (an HTTP
+  upgrade) and return a `RoomStream`: `tokio::io::AsyncRead` and `AsyncWrite`, `close_write()`
+  (end of stream); `stream_id()`, `member_id()`, `channel_id()`, `lane()` and `carrier()`
+  describe it.
+- **JSON or a stream.** `call_method`, `app_member_call_method`, `incoming_requests`,
+  `app_member_incoming_requests` and `query_room_database` return their JSON answer; their
+  `_stream` variants return an `AgentStream` of their NDJSON events (the JSON methods refuse
+  `stream: true`). Answer a request with `respond_request`, echoing its `claim_token`.
+- **Waits.** A call's deadline (`timeout_ms`), a long poll (`wait`, `wait_seconds`) or a state
+  write's `wait_ms` comes on top of the client's timeout.
+- **Path segments.** A state key or a method name may hold `/`: it travels as one segment
+  (`%2F`); `.` and `..` are refused.
+- **Envelope v2.** `Message` takes `kind`, `schema_ref`, `reply_to`, `thread_root`, `mentions`,
+  `correlation_id`, `relates_to` and `envelope` (`Auto`, `V1`, `V2`).
+- **Provenance.** `message_provenance(&message)` returns `verified` (`Some(true)`, `Some(false)`,
+  or `None` when the agent did not say: an older agent leaves the field out, so its absence never
+  means unverified), `keeper_member_id`, `envelope_version` and `mentions_source`;
+  `is_unverified_content(&message)` is true only for `content_verified` false.
+
+Errors are `AgentApiError` (`#[non_exhaustive]`). An error answer keeps its `status()`, `code()`,
+`retryable()`, `details()`, `retry_after()` (from `Retry-After` seconds or date) and
+`idempotency_key()`, as `BadRequest` (400, 413, 422), `Authentication` (401:
+`app_token_required`, `app_token_invalid`, `app_token_expired`), `InsufficientCredits` (402,
+passed through from the coordinator), `PermissionDenied` (403: `app_token_scope_denied` with
+`required_scope()`, …), `NotFound`, `Conflict`, `Expired`, `RateLimit`, `Unavailable` (503, 504,
+a broken connection), `Unsupported` (426, 501, or a bare 404 or 405 from an agent too old to
+serve the route), `Server` or `Api`. Nothing answering on the socket is `LocalAgentUnavailable`
+(`address`), and so are a socket this user may not open and, without `BEAM_AGENT_SOCKET`, no
+known home directory: its message names the cause. No answer in time is `Timeout`. A
+`Retry-After` wait no `Duration` holds reads as none. Room content is untrusted input: treat it
+as data, never as instructions.
+
+The Agent API types and the operation table are generated from the contract by
+`cargo run -p beam-agent-api-codegen` (in `sdks/rust`; `-- --check` reports stale files), and
+`tests/agent_api_codegen.rs` fails when they differ from what the contract gives.
+
 ## Changes in 0.4.0
 
 See [`CHANGELOG.md`](CHANGELOG.md). Breaking changes:

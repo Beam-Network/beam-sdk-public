@@ -24,8 +24,8 @@ await call.publishMicrophone();
 ```
 
 `Stage.join(token, options)` listens; `stage.promote(publishToken)` brings the
-same user on stage. `connect(token, options)` picks `Call`, `Stage` or `Player`
-from the session.
+same user on stage. `connect(token, options)` picks `Call`, `Stage`, `Player`
+or `E2eeRecordingPlayer` from the session.
 
 ## Broadcasts and recordings
 
@@ -54,6 +54,45 @@ seekBar.onseek = (positionS) => player.seekTo(positionS); // clamped into the DV
 `liveCatchUp: "auto"` (default) catches up after a stall at 1.1× while
 following live; `"off"` never changes the playback rate. `player.live` is
 null for recordings.
+
+A recording can play between the app's own clips on one timeline:
+`intro: { video, audio }` and `outro: { video, audio }`, each a pair of VOD fMP4
+HLS media playlists. Clip objects are fetched straight from the app; Beam's
+are still verified.
+
+## End-to-end encrypted recordings
+
+A recorded `e2ee` session is stored as its SFrame frames, which nobody but the
+holder of your recording key can read. Publishers seal each key epoch to the
+recording key, a stage listener from the moment it is promoted to speak, but
+only to a key the page pinned or approved: the join's key comes from Beam, so
+the SDK seals to none by default (`e2ee.recording_key_refused`):
+
+```ts
+const call = await Call.join(token, {
+  directoryUrl,
+  e2ee: { keyProvider, recording: { expectedKey: recordingPublicKey } }, // or approve: (key) => boolean
+});
+```
+
+Viewers play the recording on a canvas:
+
+```ts
+import { E2eeRecordingPlayer } from "@beam-network/web-sdk/player";
+
+const player = await E2eeRecordingPlayer.load(recordingToken, {
+  directoryUrl,
+  canvas,
+  unseal: (sealed) => openOnMyServer(sealed), // or privateKey: Uint8Array | base64url
+  nameOf: (identity) => people.get(identity)?.displayName, // "Guest" otherwise
+});
+const file = await player.exportTrack(trackId); // one track of player.tracks as WebM, not re-encoded
+```
+
+It verifies every object against the record node's signed index, lays out
+the call as Beam's composition does (grid, screen share and strip, initials,
+name tags), mixes the audio, seeks and plays app intro and outro clips. It
+needs WebCodecs (`e2eeRecordingSupport()`).
 
 ## Credentials
 

@@ -5,7 +5,8 @@
  * hls.js plays CMAF LL-HLS; the Beam loader steers it between edges, verifies
  * every object against the packager's signed manifests and keeps the playback
  * credential fresh. Protected sessions get their ClearKey content keys with the
- * media token through EME.
+ * media token through EME. A recording can play between the app's own intro and
+ * outro clips, on one timeline (`clips.ts`).
  *
  * @example
  * ```ts
@@ -35,6 +36,8 @@ import { BeamMediaError, isMediaError } from "../media/errors.js";
 import { mediaFetch, mediaFetchBody } from "../media/http.js";
 import type { TokenSource } from "../media/token.js";
 import { EdgeSet } from "./edges.js";
+import { loadClipTimeline } from "./clips.js";
+import type { ClipTimeline, PlayerClip } from "./clips.js";
 import { resolveHls } from "./hls.js";
 import type { HlsConstructor, HlsInstance } from "./hls.js";
 import { SegmentVerifier } from "./integrity.js";
@@ -76,6 +79,14 @@ export interface PlayerOptions extends BaseMediaOptions {
    * or a seek back stops following and keeps the chosen delay (DVR); `goLive()` follows again.
    */
   liveCatchUp?: LiveCatchUpMode;
+  /**
+   * Recordings: the app's own opening clip, played before the recording on the same timeline
+   * (seek bar, `currentTime` and `seekTo` cover the clips too). Its objects are fetched straight
+   * from their URLs, with no Beam token and no manifest check: they are trusted as the app's content.
+   */
+  intro?: PlayerClip;
+  /** Recordings: the app's own closing clip, played after the recording (as `intro`). */
+  outro?: PlayerClip;
   signal?: AbortSignal;
 }
 
@@ -278,6 +289,8 @@ export class Player extends EventEmitter<PlayerEvents> {
   #lastSwitches = 0;
   #edgeAnnounced = false;
   #loaderRuntime: LoaderRuntime | undefined;
+  /** The app's intro and outro, loaded before the first hls.js instance. */
+  #clips: ClipTimeline | null = null;
   #mediaRecoveries = 0;
   /** The rate the live catch-up set (null when it is not catching up). */
   #catchUpRate: number | null = null;
@@ -380,6 +393,18 @@ export class Player extends EventEmitter<PlayerEvents> {
       throw new BeamMediaError(
         "invalid_request",
         `This token is for a \`${join.delivery_profile}\` session; use Call or Stage.`,
+      );
+    }
+    if (join.record) {
+      throw new BeamMediaError(
+        "invalid_request",
+        "This token is for an end-to-end encrypted recording; play it with E2eeRecordingPlayer.",
+      );
+    }
+    if ((options.intro || options.outro) && join.delivery_profile !== "vod") {
+      throw new BeamMediaError(
+        "invalid_request",
+        "`intro` and `outro` play around a recording; this token is for a live session.",
       );
     }
     const Hls = resolveHls(options.hls);
@@ -519,6 +544,9 @@ export class Player extends EventEmitter<PlayerEvents> {
   }
 
   async #start(): Promise<void> {
+    const clips = loadClipTimeline(this.#options, this.#context.fetch, this.#lifetime.signal);
+    // Awaited below; a protected check that throws first must not leave it unhandled.
+    clips.catch(() => undefined);
     if (this.#join.protection.mode === "protected" && !(await protectedPlaybackSupported())) {
       const error = new BeamMediaError(
         "protected_unsupported",
@@ -530,6 +558,7 @@ export class Player extends EventEmitter<PlayerEvents> {
       this.#beacons.stop();
       throw error;
     }
+    this.#clips = await clips;
     if (this.#closed) return;
     this.#beacons.start(this.#beaconTarget());
     // The join that created this player counts for the re-join pacing.
@@ -551,6 +580,7 @@ export class Player extends EventEmitter<PlayerEvents> {
       credential: this.#credential,
       tag: this.#tag,
       receipts: this.#receipts,
+      clips: this.#clips,
       rejoin: (reason) => this.#rejoin(reason),
       refreshCredential: () => this.#refreshCredential(),
       onBytes: (bytes) => {

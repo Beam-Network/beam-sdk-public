@@ -3,7 +3,7 @@ module github.com/Beam-Network/beam-sdk-public/sdks/go/media/participant
 go 1.24.0
 
 require (
-	github.com/Beam-Network/beam-sdk-public/sdks/go v0.0.0
+	github.com/Beam-Network/beam-sdk-public/sdks/go v0.8.1
 	github.com/pion/interceptor v0.1.51
 	github.com/pion/rtcp v1.2.20
 	github.com/pion/rtp v1.10.6

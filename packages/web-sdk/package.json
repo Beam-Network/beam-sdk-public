@@ -1,6 +1,6 @@
 {
   "name": "@beam-network/web-sdk",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Browser SDK for Beam Network: calls, stages and broadcasts on the Beam CDN (E2EE with SFrame), and data transfers.",
   "license": "MIT",
   "type": "module",

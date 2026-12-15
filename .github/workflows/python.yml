@@ -5,10 +5,12 @@ on:
     branches: [main, dev]
     paths:
       - "sdks/python/**"
+      - "specs/agent-api/**"
       - ".github/workflows/python.yml"
   pull_request:
     paths:
       - "sdks/python/**"
+      - "specs/agent-api/**"
       - ".github/workflows/python.yml"
 
 defaults:

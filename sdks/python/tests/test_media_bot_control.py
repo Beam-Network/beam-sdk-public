@@ -314,7 +314,10 @@ class PlayerCommandsTest(unittest.IsolatedAsyncioTestCase):
         self.dir.cleanup()
 
     async def play(self, **args: object) -> tuple[dict, int]:
-        return await self.router.run(Command(f"cmd_{len(args)}_{id(args)}", "play", dict(args)))
+        # A fresh ID per command: the router answers a repeated ID from memory, and id(args)
+        # can repeat once an earlier dict is freed.
+        self.sent = getattr(self, "sent", 0) + 1
+        return await self.router.run(Command(f"cmd_play_{self.sent}", "play", dict(args)))
 
     async def test_play_policy(self) -> None:
         answer, status = await self.play(url="https://[2606:4700::1]/song.mp3", title="Song")

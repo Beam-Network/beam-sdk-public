@@ -3,12 +3,12 @@ module github.com/Beam-Network/beam-sdk-public/examples/server-recorder
 go 1.24.0
 
 require (
-	github.com/Beam-Network/beam-sdk-public/sdks/go v0.0.0
+	github.com/Beam-Network/beam-sdk-public/sdks/go v0.8.1
 	github.com/Beam-Network/beam-sdk-public/sdks/go/media/bot v0.0.0
 )
 
 require (
-	github.com/Beam-Network/beam-sdk-public/sdks/go/media/participant v0.0.0 // indirect
+	github.com/Beam-Network/beam-sdk-public/sdks/go/media/participant v0.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect

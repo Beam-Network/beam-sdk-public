@@ -76,6 +76,12 @@ const (
 // node_started and lists the feature only while its last ack announces it.
 const WorkerFeatureNodeIncarnation = "node_incarnation"
 
+// WorkerFeatureMediaRecord is the feature of S85 (sections 9.14, 10): the Worker runs
+// record-sframe-v1 on its media.package role, and its vod packages, shields and edges serve SFrame
+// recordings under /v1/rec/. Core places record nodes only on Workers listing it, and an SFrame
+// recording's vod nodes too.
+const WorkerFeatureMediaRecord = "media_record"
+
 // OpusFmtpFor is the Opus fmtp a publisher sends for an audio section carrying source; the node
 // answers music with it (S64).
 func OpusFmtpFor(source string) string {
@@ -165,7 +171,7 @@ type JoinClient struct {
 
 type JoinRequest struct {
 	SchemaVersion  string    `json:"schema_version"`
-	Transport      string    `json:"transport"` // rtc | hls | auto
+	Transport      string    `json:"transport"` // rtc | hls | record (S85) | auto
 	RTTHints       []RTTHint `json:"rtt_hints,omitempty"`
 	ExcludeNodeIDs []string  `json:"exclude_node_ids,omitempty"`
 	// ExcludeEpoch is the topology_epoch of the join response the excluded nodes failed in (S56): the
@@ -238,6 +244,12 @@ type JoinResponse struct {
 	Beacon          JoinBeacon         `json:"beacon"`
 	// Receipts answers ReceiptKey (S68); nil when the directory issues no grant.
 	Receipts *JoinReceipts `json:"receipts,omitempty"`
+	// RecordingKey (S85): the recording key of a recorded e2ee session, for a publish or admin token;
+	// its SDK seals every key epoch it installs to it (section 9.14). Nil otherwise.
+	RecordingKey *JoinRecordingKey `json:"recording_key,omitempty"`
+	// Record (S85): the join of an SFrame recording (transport record, section 9.14), with RTC and
+	// HLS nil. Nil otherwise.
+	Record *JoinRecord `json:"record,omitempty"`
 }
 
 // JoinReceipts is the receipt grant to give to nodes and how often to sign receipts (S68).
@@ -531,8 +543,9 @@ type MediaAck struct {
 	CertificatesRequired []string        `json:"certificates_required,omitempty"`
 	HandledBy            *string         `json:"handled_by,omitempty"`
 	Offer                json.RawMessage `json:"offer,omitempty"`
-	// Features (capacity ack only, S69) are the features Core announces (usage_v2, media_receipts);
-	// readers ignore values they do not know. An orchestrator forwards only those it carries itself.
+	// Features (capacity ack only, S69) are the features Core announces (usage_v2, media_receipts,
+	// node_incarnation); readers ignore values they do not know. An orchestrator forwards only those it
+	// carries itself.
 	Features []string `json:"features,omitempty"`
 }
 
@@ -1291,8 +1304,9 @@ var sessionEventBodies = map[string]func() any{
 	"recording_failed": func() any { return &RecordingFailedBody{} }, "node_started": func() any { return &NodeStartedBody{} },
 }
 
-// recordingManifestPathPattern is recording_ready's manifest_path: <bucket_prefix>g<generation>/master.m3u8.
-var recordingManifestPathPattern = regexp.MustCompile(`^media/[A-Za-z0-9_/-]{1,512}/g([1-9]|[1-5][0-9]|6[0-4])/master\.m3u8$`)
+// RecordingManifestPathPattern is recording_ready's manifest_path: <bucket_prefix>g<generation>/master.m3u8
+// of a package node, or <bucket_prefix>g<generation>/recording.json of a record node (S85).
+var RecordingManifestPathPattern = regexp.MustCompile(`^media/[A-Za-z0-9_/-]{1,512}/g([1-9]|[1-5][0-9]|6[0-4])/(master\.m3u8|recording\.json)$`)
 
 // ValidateSessionEvent applies the rules of mediaSessionEventSchema that Go types do not carry:
 // the type and schema version, the event_id format (SessionEventIDPattern), a body of a known kind
@@ -1307,7 +1321,7 @@ func ValidateSessionEvent(event SessionEvent) error {
 	if err != nil {
 		return err
 	}
-	if ready, ok := body.(*RecordingReadyBody); ok && !recordingManifestPathPattern.MatchString(ready.ManifestPath) {
+	if ready, ok := body.(*RecordingReadyBody); ok && !RecordingManifestPathPattern.MatchString(ready.ManifestPath) {
 		return ErrStrictJSON
 	}
 	if disconnected, ok := body.(*IngestDisconnectedBody); ok && !contains(IngestDisconnectReasons, disconnected.Reason) {
@@ -1490,6 +1504,10 @@ type RecordingFailedData struct {
 	RecordingID string `json:"recording_id"`
 	Reason      string `json:"reason"`
 }
+type RecordingDeletedData struct {
+	SessionID   string `json:"session_id"`
+	RecordingID string `json:"recording_id"`
+}
 
 // WebhookDataTypes maps a webhook type to a constructor of its data.
 var WebhookDataTypes = map[string]func() any{
@@ -1499,7 +1517,7 @@ var WebhookDataTypes = map[string]func() any{
 	"track.published":     func() any { return &TrackPublishedData{} }, "track.unpublished": func() any { return &TrackUnpublishedData{} },
 	"ingest.connected": func() any { return &IngestConnectedData{} }, "ingest.disconnected": func() any { return &IngestDisconnectedData{} },
 	"recording.started": func() any { return &RecordingStartedData{} }, "recording.ready": func() any { return &RecordingReadyData{} },
-	"recording.failed": func() any { return &RecordingFailedData{} },
+	"recording.failed": func() any { return &RecordingFailedData{} }, "recording.deleted": func() any { return &RecordingDeletedData{} },
 }
 
 // ---- Media API resources (section 9.1) ----
@@ -1533,27 +1551,134 @@ type RecordingSettings struct {
 	DVRWindowS int64 `json:"dvr_window_s"`
 }
 
+// SessionRecordingSettings is the recording of a session resource: PublicKey and RecordingKeyID
+// (S85) are set exactly for a recorded e2ee session (section 9.14).
+type SessionRecordingSettings struct {
+	Enabled        bool    `json:"enabled"`
+	DVRWindowS     int64   `json:"dvr_window_s"`
+	PublicKey      *string `json:"public_key,omitempty"`
+	RecordingKeyID *string `json:"recording_key_id,omitempty"`
+}
+
+// SessionRecordingRequest is the recording of a create-session request: PublicKey (S85) is the
+// X25519 recording key of a recorded e2ee session, refused on any other session.
+type SessionRecordingRequest struct {
+	Enabled    bool    `json:"enabled"`
+	DVRWindowS *int64  `json:"dvr_window_s,omitempty"`
+	PublicKey  *string `json:"public_key,omitempty"`
+}
+
+// SessionProtectionRequest is the protection of a create-session request.
+type SessionProtectionRequest struct {
+	Mode        string  `json:"mode"`
+	KeyProvider *string `json:"key_provider,omitempty"`
+}
+
+// SessionFreeWindowMaxS is the longest free window a session may ask for (S72); the deployment's
+// own cap (beam.media.free_window_max_s) is at most this.
+const SessionFreeWindowMaxS = 86_400
+
+// SessionBillingRequest is the billing of a create-session request (S72).
+type SessionBillingRequest struct {
+	FreeWindowS int64 `json:"free_window_s"`
+}
+
+// CreateSessionRequest is POST /v1/media/sessions (section 9.3).
+type CreateSessionRequest struct {
+	ProjectID       string                    `json:"project_id"`
+	DeliveryProfile string                    `json:"delivery_profile"`
+	Name            *string                   `json:"name,omitempty"`
+	Protection      *SessionProtectionRequest `json:"protection,omitempty"`
+	HLSOutput       *bool                     `json:"hls_output,omitempty"`
+	Ladder          *LadderRequest            `json:"ladder,omitempty"`
+	Recording       *SessionRecordingRequest  `json:"recording,omitempty"`
+	Regions         []string                  `json:"regions,omitempty"`
+	MaxParticipants *int64                    `json:"max_participants,omitempty"`
+	Metadata        *string                   `json:"metadata,omitempty"`
+	StartGraceS     *int64                    `json:"start_grace_s,omitempty"` // broadcast only
+	IdleEndS        *int64                    `json:"idle_end_s,omitempty"`    // broadcast only (S55)
+	Billing         *SessionBillingRequest    `json:"billing,omitempty"`
+}
+
+// ErrCreateSessionRequest reports a create-session request that breaks createSessionRequestSchema.
+var ErrCreateSessionRequest = errors.New("mediacontracts: invalid create-session request")
+
+// ValidateCreateSessionRequest applies createSessionRequestSchema's value rules beyond the JSON shape.
+func ValidateCreateSessionRequest(request CreateSessionRequest) error {
+	if !mediaProjectIDPattern.MatchString(request.ProjectID) ||
+		!contains([]string{DeliveryInteractive, DeliveryStage, DeliveryBroadcast, DeliveryVOD}, request.DeliveryProfile) ||
+		request.Name != nil && (*request.Name == "" || utf16Length(*request.Name) > 128) {
+		return ErrCreateSessionRequest
+	}
+	if protection := request.Protection; protection != nil {
+		if !contains([]string{"e2ee", "public", "protected"}, protection.Mode) ||
+			protection.KeyProvider != nil && *protection.KeyProvider != "mls" && *protection.KeyProvider != "customer" {
+			return ErrCreateSessionRequest
+		}
+	}
+	if recording := request.Recording; recording != nil {
+		if recording.DVRWindowS != nil && (*recording.DVRWindowS < 0 || *recording.DVRWindowS > 43_200) ||
+			recording.PublicKey != nil && !ValidX25519Key(*recording.PublicKey) {
+			return ErrCreateSessionRequest
+		}
+	}
+	if request.Regions != nil && !validRegions(request.Regions) ||
+		request.MaxParticipants != nil && (*request.MaxParticipants < 1 || *request.MaxParticipants > 100_000) ||
+		request.Metadata != nil && utf16Length(*request.Metadata) > 2_048 {
+		return ErrCreateSessionRequest
+	}
+	if request.StartGraceS != nil && (request.DeliveryProfile != DeliveryBroadcast || *request.StartGraceS < SessionStartGraceMinS || *request.StartGraceS > SessionStartGraceMaxS) ||
+		request.IdleEndS != nil && (request.DeliveryProfile != DeliveryBroadcast || *request.IdleEndS < SessionIdleEndMinS || *request.IdleEndS > SessionIdleEndMaxS) {
+		return ErrCreateSessionRequest
+	}
+	if request.Billing != nil && (request.Billing.FreeWindowS < 60 || request.Billing.FreeWindowS > SessionFreeWindowMaxS) {
+		return ErrCreateSessionRequest
+	}
+	if request.Ladder != nil {
+		return ValidateLadderRequest(*request.Ladder)
+	}
+	return nil
+}
+
 type MediaSession struct {
-	ID              string            `json:"id"`
-	ProjectID       *string           `json:"project_id"`
-	Room            *TopologyRoom     `json:"room"`
-	DeliveryProfile string            `json:"delivery_profile"`
-	Name            *string           `json:"name"`
-	Status          string            `json:"status"`
-	Protection      SessionProtection `json:"protection"`
-	HLSOutput       bool              `json:"hls_output"`
-	Ladder          *TranscodeLadder  `json:"ladder"`
-	Recording       RecordingSettings `json:"recording"`
-	Regions         *[]string         `json:"regions"`
-	MaxParticipants *int64            `json:"max_participants"`
-	Metadata        *string           `json:"metadata"`
-	TopologyEpoch   *int64            `json:"topology_epoch"`
-	StartGraceS     *int64            `json:"start_grace_s"`        // broadcast only (section 9.3); null otherwise
-	IdleEndS        *int64            `json:"idle_end_s"`           // broadcast only (S55, section 9.3); null = the 10-minute rule
-	ChannelID       *string           `json:"channel_id,omitempty"` // the broadcast channel that opened it (S60); omitted otherwise
-	CreatedAt       string            `json:"created_at"`
-	StartedAt       *string           `json:"started_at"`
-	EndedAt         *string           `json:"ended_at"`
+	ID              string                   `json:"id"`
+	ProjectID       *string                  `json:"project_id"`
+	Room            *TopologyRoom            `json:"room"`
+	DeliveryProfile string                   `json:"delivery_profile"`
+	Name            *string                  `json:"name"`
+	Status          string                   `json:"status"`
+	Protection      SessionProtection        `json:"protection"`
+	HLSOutput       bool                     `json:"hls_output"`
+	Ladder          *TranscodeLadder         `json:"ladder"`
+	Recording       SessionRecordingSettings `json:"recording"`
+	Regions         *[]string                `json:"regions"`
+	MaxParticipants *int64                   `json:"max_participants"`
+	Metadata        *string                  `json:"metadata"`
+	TopologyEpoch   *int64                   `json:"topology_epoch"`
+	StartGraceS     *int64                   `json:"start_grace_s"`        // broadcast only (section 9.3); null otherwise
+	IdleEndS        *int64                   `json:"idle_end_s"`           // broadcast only (S55, section 9.3); null = the 10-minute rule
+	ChannelID       *string                  `json:"channel_id,omitempty"` // the broadcast channel that opened it (S60); omitted otherwise
+	CreatedAt       string                   `json:"created_at"`
+	StartedAt       *string                  `json:"started_at"`
+	EndedAt         *string                  `json:"ended_at"`
+}
+
+// ErrMediaSession reports a session resource that breaks the bounds of its schema.
+var ErrMediaSession = errors.New("mediacontracts: invalid media session resource")
+
+// ValidateMediaSession checks a session resource beyond its JSON shape: start_grace_s and idle_end_s
+// in range, channel_id of the right form, dvr_window_s in range, and its recording key well formed.
+func ValidateMediaSession(session MediaSession) error {
+	recording := session.Recording
+	if session.StartGraceS != nil && (*session.StartGraceS < SessionStartGraceMinS || *session.StartGraceS > SessionStartGraceMaxS) ||
+		session.IdleEndS != nil && (*session.IdleEndS < SessionIdleEndMinS || *session.IdleEndS > SessionIdleEndMaxS) ||
+		session.ChannelID != nil && !ChannelIDPattern.MatchString(*session.ChannelID) ||
+		recording.DVRWindowS < 0 || recording.DVRWindowS > 43_200 ||
+		recording.PublicKey != nil && !ValidX25519Key(*recording.PublicKey) ||
+		recording.RecordingKeyID != nil && !RecordingKeyIDPattern.MatchString(*recording.RecordingKeyID) {
+		return ErrMediaSession
+	}
+	return nil
 }
 
 // MediaSessionBilling is GET/POST /v1/media/sessions/{session_id}/billing (S72): the end of the
@@ -1604,14 +1729,22 @@ type StreamKey struct {
 }
 
 type Recording struct {
-	ID         string  `json:"id"`
-	SessionID  string  `json:"session_id"`
-	Status     string  `json:"status"`
-	StartedAt  string  `json:"started_at"`
-	EndedAt    *string `json:"ended_at"`
-	DurationMS *int64  `json:"duration_ms"`
-	Bytes      *int64  `json:"bytes"`
-	CreatedAt  string  `json:"created_at"`
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	Status    string `json:"status"`
+	// Format (S85): "hls" for a recording a package node writes (section 9.5), "sframe" for one a
+	// record node writes (section 9.14).
+	Format string `json:"format"`
+	// PublicKey and RecordingKeyID (S85): the recording key of an sframe recording; nil for hls.
+	PublicKey      *string `json:"public_key,omitempty"`
+	RecordingKeyID *string `json:"recording_key_id,omitempty"`
+	StartedAt      string  `json:"started_at"`
+	EndedAt        *string `json:"ended_at"`
+	DurationMS     *int64  `json:"duration_ms"`
+	Bytes          *int64  `json:"bytes"`
+	CreatedAt      string  `json:"created_at"`
+	// PurgedAt: when the recording's files were purged from its store (section 9.5); nil until then.
+	PurgedAt *string `json:"purged_at"`
 }
 
 type WebhookEndpoint struct {

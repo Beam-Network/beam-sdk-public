@@ -1,16 +1,25 @@
-"""audio_in brick (slots, listen, stamping, local mix) and sources brick (decoding, seek, pause)."""
+"""audio_in brick (slots, listen, stamping, local mix) and sources brick (decoding, seek, pause,
+certificates, the kit's own HLS fetch)."""
 
 from __future__ import annotations
 
 import _bot_kit_available  # noqa: F401  (first: skips on Python 3.10)
 
+import functools
+import http.server
 import os
 import tempfile
+import threading
 import time
 import unittest
+from fractions import Fraction
+from unittest import mock
 
 import av
+import certifi
 import numpy as np
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from media_bot_fakes import FakeParticipant, tone
 
 from beam_network_sdk.media.bot._pcm import Resampler, to_float
@@ -30,6 +39,8 @@ from beam_network_sdk.media.bot.sources import (
     LocationRefused,
     MediaSource,
     ToneSource,
+    _absolute_uris,
+    _HlsFetch,
     is_live_location,
     private_address,
 )
@@ -273,6 +284,176 @@ class SourcesTest(unittest.TestCase):
         assert frames is not None
         self.assertEqual(frames.shape, (4800, 2))
         self.assertIsNone(tone_source.read(960))
+
+    def test_tls_sources_are_checked_against_a_ca_bundle(self) -> None:
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SSL_CERT_FILE", None)
+            for location in ("https://cdn.example/song.mp3", "rtmps://ingest.example/live"):
+                self.assertEqual(MediaSource(location)._options["ca_file"], certifi.where())
+            os.environ["SSL_CERT_FILE"] = "/etc/company/ca.pem"
+            self.assertEqual(
+                MediaSource("https://cdn.example/song.mp3")._options["ca_file"],
+                "/etc/company/ca.pem",
+            )
+        own = MediaSource("https://cdn.example/song.mp3", options={"ca_file": "/srv/ca.pem"})
+        self.assertEqual(own._options["ca_file"], "/srv/ca.pem")
+        self.assertNotIn("ca_file", MediaSource(self.path)._options)
+
+
+SECONDS, SEGMENTS = 3, 3
+KEY, IV = bytes(range(16)), bytes(range(16, 32))
+
+
+def mpegts_tone(seconds: float, rate: int = 48_000) -> bytes:
+    """``seconds`` of a 440 Hz tone as MPEG-TS (MP2): bytes that can be cut into HLS segments."""
+    with tempfile.NamedTemporaryFile(suffix=".ts") as handle:
+        with av.open(handle.name, "w", format="mpegts") as out:
+            stream = out.add_stream("mp2", rate=rate, layout="stereo")
+            samples = np.arange(int(seconds * rate))
+            wave = (np.sin(2 * np.pi * 440 * samples / rate) * 12_000).astype(np.int16)
+            pcm = np.repeat(wave, 2)
+            for start in range(0, len(wave), 1152):  # MP2 frames: 1152 samples
+                chunk = pcm[start * 2 : (start + 1152) * 2].reshape(1, -1)
+                frame = av.AudioFrame.from_ndarray(chunk, format="s16", layout="stereo")
+                frame.rate, frame.pts, frame.time_base = rate, start, Fraction(1, rate)
+                for packet in stream.encode(frame):
+                    out.mux(packet)
+            for packet in stream.encode(None):
+                out.mux(packet)
+        with open(handle.name, "rb") as stream_bytes:
+            return stream_bytes.read()
+
+
+def aes128(data: bytes) -> bytes:
+    padder = padding.PKCS7(128).padder()
+    encryptor = Cipher(algorithms.AES(KEY), modes.CBC(IV)).encryptor()
+    return encryptor.update(padder.update(data) + padder.finalize()) + encryptor.finalize()
+
+
+class HlsSourcesTest(unittest.TestCase):
+    """HLS through the kit's own fetch, from a local HTTP server: segments, a redirected
+    playlist with relative URIs, AES-128, and a segment outside http(s)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.dir = tempfile.TemporaryDirectory()
+        root = cls.dir.name
+        stream = mpegts_tone(SECONDS)
+        packets = len(stream) // 188
+        cuts = [packets * i // SEGMENTS * 188 for i in range(SEGMENTS)] + [len(stream)]
+        segments = [stream[cuts[i] : cuts[i + 1]] for i in range(SEGMENTS)]
+        os.makedirs(os.path.join(root, "live"))
+        for i, segment in enumerate(segments):
+            with open(os.path.join(root, "live", f"seg{i}.ts"), "wb") as handle:
+                handle.write(segment)
+            with open(os.path.join(root, "live", f"enc{i}.ts"), "wb") as handle:
+                handle.write(aes128(segment))
+        with open(os.path.join(root, "live", "key.bin"), "wb") as handle:
+            handle.write(KEY)
+
+        def playlist(name: str, uris: list[str], key: str = "") -> None:
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:2"]
+            lines += ["#EXT-X-MEDIA-SEQUENCE:0", *([key] if key else [])]
+            for uri in uris:
+                lines += [f"#EXTINF:{SECONDS / SEGMENTS:.3f},", uri]
+            with open(os.path.join(root, "live", name), "w") as handle:
+                handle.write("\n".join([*lines, "#EXT-X-ENDLIST", ""]))
+
+        playlist("index.m3u8", [f"seg{i}.ts" for i in range(SEGMENTS)])
+        playlist(
+            "encrypted.m3u8",
+            [f"enc{i}.ts" for i in range(SEGMENTS)],
+            f'#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x{IV.hex()}',
+        )
+        local = os.path.join(root, "live", "seg0.ts")
+        playlist("local.m3u8", [f"file://{local}"])
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/radio.m3u8":  # a redirect to another folder
+                    self.send_response(302)
+                    self.send_header("Location", "/live/index.m3u8")
+                    self.end_headers()
+                    return
+                super().do_GET()
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        cls.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), functools.partial(Handler, directory=root)
+        )
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.dir.cleanup()
+
+    def play(self, path: str) -> tuple[int, MediaSource]:
+        """Samples with sound until the source ends."""
+        source = MediaSource(self.base + path)
+        heard = 0
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            frames = source.read(960)
+            if frames is None:
+                break
+            heard += int(np.count_nonzero(np.any(frames != 0, axis=1)))
+            time.sleep(0.001)
+        source.close()
+        return heard, source
+
+    def test_segments_play(self) -> None:
+        heard, source = self.play("/live/index.m3u8")
+        self.assertEqual(source.kind, "hls")
+        self.assertEqual(source._options["http_persistent"], "0")
+        self.assertAlmostEqual(heard, SECONDS * 48_000, delta=6000)
+
+    def test_a_redirected_playlist_keeps_its_relative_segments(self) -> None:
+        heard, _ = self.play("/radio.m3u8")
+        self.assertAlmostEqual(heard, SECONDS * 48_000, delta=6000)
+
+    def test_aes128_segments_are_decrypted(self) -> None:
+        heard, _ = self.play("/live/encrypted.m3u8")
+        self.assertAlmostEqual(heard, SECONDS * 48_000, delta=6000)
+
+    def test_only_http_is_fetched(self) -> None:
+        heard, _ = self.play("/live/local.m3u8")
+        self.assertEqual(heard, 0)
+        with _HlsFetch(certifi.where(), 5) as fetch:
+            for url in ("file:///etc/hosts", "crypto+file:///etc/hosts", "tcp://127.0.0.1:1"):
+                with self.assertRaises(PermissionError):
+                    fetch(url, 0, {})
+
+    def test_playlist_uris_become_absolute(self) -> None:
+        playlist = "\n".join(
+            [
+                "#EXTM3U",
+                '#EXT-X-KEY:METHOD=AES-128,URI="../keys/k.bin"',
+                '#EXT-X-MAP:URI="init.mp4"',
+                "#EXTINF:2.0,",
+                "seg1.ts",
+                "#EXTINF:2.0,",
+                "https://cdn.example/other/seg2.ts",
+                "",
+            ]
+        )
+        self.assertEqual(
+            _absolute_uris(playlist, "https://edge.example/live/index.m3u8").split("\n"),
+            [
+                "#EXTM3U",
+                '#EXT-X-KEY:METHOD=AES-128,URI="https://edge.example/keys/k.bin"',
+                '#EXT-X-MAP:URI="https://edge.example/live/init.mp4"',
+                "#EXTINF:2.0,",
+                "https://edge.example/live/seg1.ts",
+                "#EXTINF:2.0,",
+                "https://cdn.example/other/seg2.ts",
+                "",
+            ],
+        )
 
 
 if __name__ == "__main__":

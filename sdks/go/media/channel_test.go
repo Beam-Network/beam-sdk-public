@@ -79,7 +79,7 @@ func testChannel(standbyError *ChannelStandbyError) MediaChannel {
 func testChannelSession() MediaSession {
 	project, channel, grace := testProjectID, testChannelID, int64(86400)
 	return MediaSession{ID: testSessionID, ProjectID: &project, DeliveryProfile: "broadcast", Status: "idle",
-		Protection: SessionProtection{Mode: "public"}, HLSOutput: true, Recording: RecordingSettings{DVRWindowS: 7200},
+		Protection: SessionProtection{Mode: "public"}, HLSOutput: true, Recording: SessionRecordingSettings{DVRWindowS: 7200},
 		StartGraceS: &grace, ChannelID: &channel, CreatedAt: "2027-01-01T00:00:00Z"}
 }
 

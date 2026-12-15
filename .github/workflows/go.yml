@@ -5,6 +5,7 @@ on:
     branches: [main, dev]
     paths:
       - "sdks/go/**"
+      - "specs/agent-api/**"
       - "examples/server-recorder/**"
       - "examples/server-music-bot-go/**"
       - "examples/server-backend-go/**"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "sdks/go/**"
+      - "specs/agent-api/**"
       - "examples/server-recorder/**"
       - "examples/server-music-bot-go/**"
       - "examples/server-backend-go/**"

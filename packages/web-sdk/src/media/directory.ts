@@ -19,7 +19,7 @@ import type { MediaTokenSource, TokenRequestReason } from "./token.js";
 import { CLIENT_INFO } from "./version.js";
 
 export type { JoinResponse };
-export type JoinTransport = "rtc" | "hls" | "auto";
+export type JoinTransport = "rtc" | "hls" | "record" | "auto";
 /** One ranked endpoint of a join response (`rtc.publish`, `rtc.subscribe`, `hls.edges`). */
 export type JoinEndpoint = NonNullable<JoinResponse["rtc"]>["subscribe"][number];
 

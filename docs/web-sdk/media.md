@@ -2,14 +2,15 @@
 
 `@beam-network/web-sdk/media` connects browsers straight to Beam's media nodes
 (Worker nodes run by miners): WebRTC (WHIP/WHEP) for calls and stages, LL-HLS
-through the Beam CDN for broadcasts and recordings. The contract it implements
+through the Beam CDN for broadcasts and recordings, and the stored SFrame frames of
+end-to-end encrypted recordings. The contract it implements
 is the Beam media specification (frozen for the media-streaming project);
 section numbers below refer to it.
 
 ```ts
 import { Call, Stage, connect, customerKeyProvider } from "@beam-network/web-sdk/media";
-import { Player } from "@beam-network/web-sdk/player";
-import Hls from "hls.js"; // only for Player
+import { E2eeRecordingPlayer, Player } from "@beam-network/web-sdk/player";
+import Hls from "hls.js"; // only for Player (and clips around an E2EE recording)
 ```
 
 The same names are exported from the package root and from the script-tag
@@ -24,6 +25,7 @@ your backend ── Media API (API key) ──► Beam: sessions, signing keys, 
 browser SDK ── POST /v1/media/join ──► directory ──► ranked nodes
 browser SDK ── WHIP / WHEP ──► SFU or relay        (Call, Stage)
 browser SDK ── HLS ──► edges of the Beam CDN       (Player)
+browser SDK ── GET /v1/rec/ ──► edges of the Beam CDN  (E2eeRecordingPlayer)
 ```
 
 1. Your backend creates a media session (`POST /v1/media/sessions`) with its API
@@ -47,19 +49,21 @@ const token = async ({ reason }) => (await fetch(`/api/media-token?reason=${reas
 These names are the cross-SDK surface; the mobile (`sdks/swift`, `sdks/kotlin`)
 and server SDKs mirror them.
 
-| Name                      | Kind     | Purpose                                                                                                               |
-| ------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
-| `connect(token, options)` | function | Joins the directory (`transport: "auto"`) and returns a `Call`, `Stage` or `Player` by the session's delivery profile |
-| `Call`                    | class    | `interactive` sessions: `Call.join(token, options)`                                                                   |
-| `Stage`                   | class    | `stage` sessions: `Stage.join(token, options)`, `promote(token)`                                                      |
-| `Player`                  | class    | `broadcast` sessions and recordings (`mrec_…`): `Player.load(token, options)`                                         |
-| `RemoteTrack`             | class    | A subscribed remote track: `attach(element)`, `detach()`, `setSize()`, `setLayer()`                                   |
-| `customerKeyProvider`     | function | E2EE keys from your backend (`key_provider: "customer"`)                                                              |
-| `gatewayKeyProvider`      | function | E2EE keys from any `beam-media-keys/v1` source, Web Agent for room members (`"mls"`)                                  |
-| `mlsKeyProvider`          | function | E2EE keys from a browser MLS group (plug-in interface, see below)                                                     |
-| `memberMediaAccess`       | function | Room members: token, directory and keys from the member's Web Agent                                                   |
-| `BeamMediaError`          | class    | Every media failure; `mediaCode` is the contract's code                                                               |
-| `TokenSource`             | type     | A token string, or a function returning one                                                                           |
+| Name                      | Kind     | Purpose                                                                                                                   |
+| ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `connect(token, options)` | function | Joins the directory (`transport: "auto"`) and returns a `Call`, `Stage`, `Player` or `E2eeRecordingPlayer` by the session |
+| `Call`                    | class    | `interactive` sessions: `Call.join(token, options)`                                                                       |
+| `Stage`                   | class    | `stage` sessions: `Stage.join(token, options)`, `promote(token)`                                                          |
+| `Player`                  | class    | `broadcast` sessions and recordings (`mrec_…`): `Player.load(token, options)`                                             |
+| `E2eeRecordingPlayer`     | class    | End-to-end encrypted recordings (`mrec_…` of an `e2ee` session): `E2eeRecordingPlayer.load(token, options)`               |
+| `e2eeRecordingSupport`    | function | Whether this browser can play end-to-end encrypted recordings (WebCodecs)                                                 |
+| `RemoteTrack`             | class    | A subscribed remote track: `attach(element)`, `detach()`, `setSize()`, `setLayer()`                                       |
+| `customerKeyProvider`     | function | E2EE keys from your backend (`key_provider: "customer"`)                                                                  |
+| `gatewayKeyProvider`      | function | E2EE keys from any `beam-media-keys/v1` source, Web Agent for room members (`"mls"`)                                      |
+| `mlsKeyProvider`          | function | E2EE keys from a browser MLS group (plug-in interface, see below)                                                         |
+| `memberMediaAccess`       | function | Room members: token, directory and keys from the member's Web Agent                                                       |
+| `BeamMediaError`          | class    | Every media failure; `mediaCode` is the contract's code                                                                   |
+| `TokenSource`             | type     | A token string, or a function returning one                                                                               |
 
 Session methods (`Call` and `Stage`): `publishCamera`, `publishMicrophone`,
 `publishScreen`, `publishTrack`, `publishMusic`, `unpublish`, `mute`, `isMuted`,
@@ -72,6 +76,13 @@ Session methods (`Call` and `Stage`): `publishCamera`, `publishMicrophone`,
 Player methods: `play`, `pause`, `setRendition`, `goLive`, `seekTo`, `destroy`.
 Properties: `state`, `sessionId`, `protection`, `latencyMs`, `live`,
 `renditions`, `rendition`, `video`.
+
+E2eeRecordingPlayer methods: `play`, `pause`, `seekTo`, `exportTrack`, `destroy`.
+Properties: `state`, `recordingId`, `edge`, `duration`, `currentTime`, `volume`,
+`muted`, `tracks`, `decryptFailures`. Its events are the Player's
+`state.changed`, `edge.changed`, `integrity.failed`, `error` and `closed`, and
+`time.changed` (`{ positionS }`, at most four times a second while the
+position moves, and after a seek).
 
 Events (`on`, `once`, `off`, each returning an unsubscribe function):
 
@@ -90,6 +101,7 @@ Events (`on`, `once`, `off`, each returning an unsubscribe function):
 | `listeners.changed`                                     | `{ count }`                                                                                                                                        |
 | `local.published` / `local.unpublished`                 | `{ source, track? }`                                                                                                                               |
 | `e2ee.errors`                                           | frames dropped since the last report, by reason                                                                                                    |
+| `e2ee.recording_key_refused`                            | `{ sessionId, publicKey, recordingKeyId, reason }`: no key epoch is sealed to a recording key the page did not pin or approve (`e2ee.recording`)   |
 | `error`                                                 | `BeamMediaError`                                                                                                                                   |
 
 | Player event        | Payload                                                                              |
@@ -243,6 +255,72 @@ workerUrl }`.
   key document is kept for the life of the encryptors, across epochs and
   reconnects (the worker keeps its counters, so a (KID, CTR) is never reused).
 
+### Recorded sessions
+
+An `e2ee` session created with `recording: { enabled: true, public_key }` is
+recorded as stored SFrame frames (section 9.14, S85): `public_key` is your
+X25519 **recording key**, whose private key only you hold. A publisher's join
+then carries `recording_key`.
+
+The join response comes from Beam, so a key in it proves nothing about who
+holds the private key: whoever can add `recording_key` to a join (Beam Core,
+the directory, or the server that created the session) would receive every
+publisher's base keys. The SDK therefore seals only to a recording key the page
+pinned or approved, with `e2ee.recording`:
+
+```ts
+const call = await Call.join(token, {
+  directoryUrl,
+  e2ee: {
+    keyProvider,
+    recording: {
+      // The key the page knows on its own: 32 bytes or B64URL, as `public_key`.
+      expectedKey: recordingPublicKey,
+      // Or (or also) decide on the key the join offers; called once per key.
+      // approve: ({ sessionId, publicKey, recordingKeyId }) => trusted.has(publicKey),
+      onRefused: ({ reason }) => showRecordingWarning(reason),
+    },
+  },
+});
+```
+
+- `expectedKey` (`Uint8Array` or B64URL, the encoding of `public_key`): the
+  SDK seals to that key only; any other key is refused (`mismatch`).
+- `approve(key)`: returns `true` (or a promise of it) to seal to `key`
+  (`{ sessionId, publicKey, recordingKeyId }`); `false`, a rejection or a throw
+  refuses it (`rejected`). The join waits for it; it is asked once per key.
+  With both, both must agree.
+- Neither (the default): no key is sealed (`not_configured`), and the
+  publisher's media cannot be played from the recording.
+- A refused key is logged at `warn` (its `recording_key_id`, never the key)
+  and reported once per key to `onRefused` and the session event
+  `e2ee.recording_key_refused` (`{ sessionId, publicKey, recordingKeyId,
+reason }`, `reason` one of `not_configured`, `mismatch`, `rejected`,
+  `invalid`: a `recording_key_id` that is not the key's). The first join is
+  decided before `join` resolves: only `onRefused` sees it.
+- The same check runs for every join that can start sealing: the first join,
+  a re-join, and a stage listener's promotion (its publish join is the first
+  to carry `recording_key`). Once sealing, a session keeps the key it was
+  allowed. `memberMediaAccess(agent, subscription, { recording })` passes
+  `recording` on for room members.
+
+To a key the page pinned or approved, the SDK:
+
+- seals each key epoch's 16-byte base key to the recording key once, when it
+  installs the epoch, with HPKE (X25519, HKDF-SHA256, AES-128-GCM;
+  `info = "beam-media-recording-key/v1"`, `aad` = session id ‖ 0x00 ‖
+  uint64be(epoch) ‖ the 8 bytes of `recording_key_id`). It works the same with
+  every key provider;
+- posts `{session_id, epoch, recording_key_id, enc, ciphertext}` to the join's
+  `recording_key.url` (the Media API's `/v1/media/recording-keys`) with the
+  media token as `Bearer`. A `429` waits
+  for its `Retry-After` (else the backoff); a `5xx` or a network failure is retried after 1 s, doubling
+  up to 30 s, 8 attempts in all; any other `4xx` is final and logged. Posting
+  never holds media back.
+
+Joins without `recording_key`, and joins whose key was refused, post nothing. Viewers play the recording with
+`E2eeRecordingPlayer` (see "End-to-end encrypted recordings").
+
 ### Key providers
 
 | Session `key_provider`     | Provider                                                          | Source of the `beam-media-keys/v1` document                                                                                                                                      |
@@ -371,6 +449,116 @@ The Beam loader handles every request hls.js makes:
   token. Browsers without ClearKey for cbcs get `protected_unsupported`
   (also reported in a beacon); `protectedPlaybackSupported()` checks ahead.
 
+### Intro and outro clips
+
+A recording can play between the app's own clips, for example branded opening
+and closing slides, as real video on one timeline:
+
+```ts
+const player = await Player.load(recordingToken, {
+  directoryUrl,
+  video,
+  hls: Hls,
+  intro: { video: "/clips/intro/video.m3u8", audio: "/clips/intro/audio.m3u8" },
+  outro: { video: "/clips/outro/video.m3u8", audio: "/clips/outro/audio.m3u8" },
+});
+```
+
+- A clip is two VOD fMP4 HLS media playlists from one encode: video and
+  audio, each an `EXT-X-MAP`, its segments and `EXT-X-ENDLIST`. Both last the same
+  (within 0.25 s) and have the same discontinuities. Encode them with the
+  recording's codecs (the `CODECS` of its multivariant playlist). Clips with
+  `EXT-X-KEY` or `EXT-X-BYTERANGE` are refused.
+- The player loads the clip playlists before playback. `Player.load` rejects
+  with `invalid_request` when one is missing or malformed, and for a live
+  session. Relative URLs resolve against the page; clips on another origin need
+  CORS.
+- Every media playlist of the recording plays as intro, `EXT-X-DISCONTINUITY`,
+  the recording, `EXT-X-DISCONTINUITY`, outro. Its video renditions get the clips'
+  video, its audio renditions their audio. The seek bar, `currentTime`,
+  `video.duration` and `seekTo` cover the whole timeline.
+- Clip objects are the app's content and are trusted as such. The player
+  fetches them straight from their URLs: no edge steering, no media token or
+  playback credential, no manifest check, no delivery receipt. Beam's objects
+  keep every check above; the verifier reads Beam's own playlists, never the
+  composed ones.
+
+### End-to-end encrypted recordings
+
+A recorded `e2ee` session is stored as its SFrame frames, never decrypted, with
+a timeline of participants and tracks by identity (section 9.14). Workers and
+Beam hold ciphertext only; the browser decrypts with the recording key's
+private key and draws the call on a canvas:
+
+```ts
+import { E2eeRecordingPlayer, e2eeRecordingSupport } from "@beam-network/web-sdk/player";
+
+if (!e2eeRecordingSupport()) showUnsupported();
+const player = await E2eeRecordingPlayer.load(recordingToken, {
+  directoryUrl,
+  canvas, // an HTMLCanvasElement; the player sets it to 1280 × 720 (`width`, `height`)
+  unseal: (sealed) =>
+    fetch("/api/recording-key", { method: "POST", body: JSON.stringify(sealed) })
+      .then((response) => (response.ok ? response.arrayBuffer() : null))
+      .then((key) => key && new Uint8Array(key)),
+  nameOf: (identity) => people.get(identity)?.displayName,
+});
+player.on("time.changed", ({ positionS }) => seekBar.update(positionS, player.duration));
+seekBar.onseek = (positionS) => player.seekTo(positionS);
+```
+
+- **Token and join.** The viewer's token names the recording (`mrec_…`), as for
+  `Player`. `E2eeRecordingPlayer.load` joins with `transport: "record"`;
+  `connect` returns an `E2eeRecordingPlayer` for such a token when given
+  `canvas` and a key option, and `Player.load` refuses one (`invalid_request`).
+- **Keys.** Give the private key as `privateKey` (32 bytes, or base64url), or
+  an `unseal` function that receives
+  `{ session_id, epoch, recording_key_id, enc, ciphertext }` and returns the
+  16-byte base key, or null when it cannot open it. `unseal` keeps the private
+  key off the page: your backend checks the viewer and opens the entry. A
+  `privateKey` that is not the recording's (its `recording_key_id` differs) is
+  refused at load. Each epoch may hold up to four entries from different
+  publishers; the player tries each and keeps the key whose frames
+  authenticate, so one faulty or hostile publisher cannot spoil an epoch.
+  Frames no key opens are dropped and counted in `decryptFailures`.
+- **Fetching and checks.** The player reads `recording.json`, the signed index
+  pages, the timeline and the frame chunks from the ranked edges, with the media
+  token as `Bearer` on every `GET` (a `401` asks the token function for a new
+  one, once). Every object is checked against the record node's signed index
+  (Ed25519, its key from the join) before use; one that fails is fetched from
+  the next edge and reported as `integrity.failed`. Edge failover is automatic
+  and reported as `edge.changed`. The record node may have been replaced during
+  the call: the player joins its generations by time and drops the frames two
+  generations both wrote.
+- **Picture and sound.** The canvas shows what the composition shows (8.7):
+  - up to nine 16:9 tiles in join order; past nine, the participants who spoke
+    last keep a tile;
+  - a screen share at full height on the left, beside a strip of up to four
+    tiles;
+  - the participant's initials while a camera is off, muted or sends no
+    picture for 2 s; a screen share shows the grid until
+    its first picture;
+  - a name tag at the bottom left of each tile, from `nameOf(identity)`, or
+    `Guest` when it returns nothing. The recording holds no names.
+
+  Every audio track (microphone, screen audio, music) is mixed with WebAudio;
+  `volume` and `muted` apply to the mix. Video and audio decode with WebCodecs.
+
+- **Playback.** `play`, `pause` and `seekTo(positionS)`. A seek decodes video
+  from the key frame before the moment and plays on once every track has what
+  it needs from there. `autoplay` (default true) starts at load; a page that
+  needs a gesture before sound calls `play()` from one.
+- **Intro and outro.** `intro` and `outro` take the clips `Player` takes and
+  play them on the same timeline, drawn on the canvas; they need hls.js
+  (`hls: Hls`, else `hls_unsupported`).
+- **Export.** `exportTrack(trackId)` resolves to a WebM `Blob` of one track,
+  decrypted and not re-encoded: VP8 as `video/webm`, Opus as `audio/webm`.
+  `tracks` lists them with their participant's identity and `startS`/`endS` on
+  the player's timeline; each file starts at its track's first frame. The
+  whole track is read and held in memory while the file is built.
+- **Browsers.** The player needs WebCodecs (`VideoDecoder`, `AudioDecoder`) and
+  Web Crypto; without them `load` rejects with `e2ee_unsupported`.
+
 ## Delivery receipts
 
 Where the directory offers them (section 8.2, S68), a call, stage or player signs
@@ -396,7 +584,8 @@ bytes, media time, stalls, RTT, jitter, loss, latency, frames, bitrate,
 rendition, edge switches and error counts (`segment_hash_mismatch`,
 `sframe_decrypt_failed`, `sframe_kid_limit`, `ice_failed`,
 `protected_unsupported`, …). Beacons are
-one of the three metering sources Core cross-checks.
+one of the three metering sources Core cross-checks. `E2eeRecordingPlayer` sends
+none in this version.
 
 ## Errors
 
@@ -404,7 +593,8 @@ one of the three metering sources Core cross-checks.
 directory codes (`topology_pending`, `no_capacity`, `session_ended`,
 `e2ee_members_only`, `protected_unsupported`, …), node codes (`session_full`,
 `draining`, `topology_expired`, `codec_not_allowed`, …), event-channel codes
-(`no_slot`, `forbidden`, …), integrity codes and SDK codes (`network`,
+(`no_slot`, `forbidden`, …), integrity codes (`segment_hash_mismatch`,
+`manifest_mismatch`, `envelope_invalid`, …) and SDK codes (`network`,
 `timeout`, `ice_failed`, `connection_failed`, `e2ee_unsupported`,
 `e2ee_key_provider_required`, `hls_unsupported`, …). A `400 unknown_field`
 (the request named a key the route does not define) sets `field` to that

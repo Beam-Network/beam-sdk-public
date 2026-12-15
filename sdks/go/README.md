@@ -358,3 +358,129 @@ messages, delivery events, settings) is described in [`docs/media-bots.md`](../.
 URL sources are checked by `HostPolicy` (private addresses refused by default,
 `BEAM_BOT_SOURCE_ALLOW_HOSTS`, `BEAM_BOT_SOURCE_DENY_HOSTS`, `BEAM_BOT_SOURCE_ALLOW_PRIVATE`).
 See the package documentation (`go doc`) for each brick.
+
+## Rooms: the local agent's Agent API
+
+`github.com/Beam-Network/beam-sdk-public/sdks/go/agentapi` is the client of the Beam Agent API:
+the versioned HTTP API of the Beam agent running on the same machine (local API 14; contract in
+`specs/agent-api/openapi.json`). `Client` has one method per operation of the contract, named
+after its `operationId` (`ListRooms`, `PublishMessage`, `StreamEvents`, …), plus `Publish`,
+`PublishBytes`, `Listen`, `History`, `HistoryPages`, `Capabilities`, `HasCapability`,
+`ConnectWithInvitation` and `Request` for any other route. Each schema of the contract is a Go
+type with its JSON field names. The types, the operation table and the methods are generated
+from the contract (`go generate ./agentapi`); a test fails when they differ from it.
+
+```go
+client, err := agentapi.New(agentapi.Options{ClientName: "acme-notes/1.4.2"})
+defer client.Close()
+
+record, err := client.CreateRoom(ctx, agentapi.CreateRoomRequest{APIKey: apiKey})
+roomID := record.Room.RoomID
+created, err := client.CreateChannel(ctx, roomID, agentapi.CreateChannelRequest{Name: agentapi.Ptr("notes")})
+channelID := created.Channel.ChannelID
+
+_, err = client.Publish(ctx, roomID, channelID, "hello", nil)
+
+stream, err := client.Listen(ctx, roomID, channelID, &agentapi.ListenMessagesParams{History: agentapi.Ptr(true)})
+defer stream.Close()
+for {
+	message, err := stream.Next()
+	if err == io.EOF {
+		break // the agent ended the stream (stream.EndedByAgent()): listen again with Since
+	}
+	if err != nil {
+		return err
+	}
+	data, _ := message.Data()
+	fmt.Println(message.PublisherMemberID, string(data))
+}
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `SocketPath` | `BEAM_AGENT_SOCKET`, else `~/.beam/agent.sock` | The agent's owner-only socket. |
+| `URL`, `AppToken` | | The agent's loopback app listener (`http://127.0.0.1:8640`) and an app token, instead of the socket. Only plain `http` on a loopback host is accepted (`localhost` must resolve to loopback addresses only, checked before each call; the call dials each address checked in turn, and no other), proxies are never used, and no `Transport` may be given: the token never leaves the machine. |
+| `ClientName` | | `name/version`, sent as `Beam-Client` for the agent's logs. |
+| `Timeout` | 120 s | How long a call waits for its answer (negative: no limit). A stream's, download's or room stream's timeout bounds only the wait for it to open. |
+| `Transport` | | An `http.RoundTripper` to use instead of the socket. |
+
+Windows named pipes are not supported: on Windows, use the app listener.
+
+- **Calls.** A method takes the context first, then the path parameters, the request body (a
+  value of its schema's type), the query and header parameters (`*<Method>Params`, nil for none)
+  and `CallOption`s (`WithTimeout`, `WithIdempotencyKey`). Optional fields are pointers
+  (`agentapi.Ptr`); an optional list left nil is not sent, an empty non-nil one is sent as `[]`
+  (`Mentions: []string{}` mentions nobody); a required list or map left nil is sent as `[]` or
+  `{}`. `PublishRequest` and `WhisperRequest` take exactly
+  one of their text and `payload_base64`. IDs in a path are trimmed and must be one segment; a
+  state key or a method name may hold `/` and travels as one segment (`%2F`); `.` and `..` are
+  refused. The context ends a call, a stream, a download and a room stream.
+- **Answers.** A one-field envelope (`{"rooms": [...]}`) is unwrapped, a `null` list in it reads
+  as empty; an answer missing a field its schema requires, or off its union, is an `*APIError`.
+  An answer that is one of two schemas (`GetObjectStatus`) is a struct with one branch set, a
+  Studio storage status a `StorageObjectStatus` map. A message's or whisper's `Payload` stays
+  base64: `Data()` decodes it, and `Provenance()` says where its content comes from and whether
+  the agent authenticated it.
+- **Negotiation.** Every call sends `Beam-Local-API-Min` and `Beam-Local-API-Max` (14).
+- **Changes and idempotency.** Each operation the contract gives an `Idempotency-Key` sends one:
+  a fresh key (`NewIdempotencyKey`) unless `WithIdempotencyKey` names it. Send the same key again
+  to retry the same change, promptly: the agent remembers a publish or whisper key for about a
+  minute. A failed change names its key in `APIError.IdempotencyKey` (a `*TimeoutError` too). A
+  connection that breaks before the answer is a retryable `*UnavailableError`; for a change the
+  contract gives no key (`RefreshRoom`, …) it is not retryable: check its effect before sending
+  it again.
+- **Errors.** `*BadRequestError`, `*AuthenticationError`, `*InsufficientCreditsError`,
+  `*PermissionDeniedError` (`RequiredScope()`), `*NotFoundError`, `*ConflictError`,
+  `*ExpiredError`, `*RateLimitError`, `*UnavailableError`, `*UnsupportedError` and
+  `*ServerError` follow the agent's code, then the HTTP status; each wraps an `*APIError` (`Code`,
+  `Message`, `Retryable`, `Details`, `RetryAfter`, at most the longest `time.Duration`). A bare
+  404 or 405 is an `*UnsupportedError` (an agent too old for the route).
+  `*LocalAgentUnavailableError`: nothing answers on the socket (or the app listener).
+  `*TimeoutError` (`errors.Is(err, context.DeadlineExceeded)`): no answer in time. A call refused
+  before anything was sent wraps `ErrInvalidArgument` (a header name that is not a token, or a
+  header value with a control character other than a tab, among others); only a connection that
+  broke is an `*UnavailableError` without a status.
+- **Streams.** `ListenMessages` (`Listen`), `ListenWhispers`, `StreamEvents`, `WatchState`,
+  `ListenAsAppMember` and the `Stream` methods (`CallMethodStream`, `IncomingRequestsStream`,
+  `QueryRoomDatabaseStream`, …) return a `*Stream` once the agent accepted it: `Next` until
+  `io.EOF`, then `Close` (until then the agent keeps the subscription). `Ready`, `Retained` and
+  `History` report the `Beam-Stream-Ready`, `Beam-Listen-Retained` and `Beam-Listen-History`
+  headers; `EndedByAgent` says the agent ended it without an error. When the agent drops events
+  for a slow reader, the event stream ends with a `*StreamEndedError`: open it again with
+  `Since: err.ResumeSince`. A line off the contract is an `*APIError`. Delivery is at least once:
+  drop what was handled by ID.
+- **Inbox consumers.** `ReadEventInbox` (`Consumer`, `Wait` such as `"30s"`) reads the next batch
+  of a durable consumer; `AckEventInbox` commits `batch.NextAck`, also for an empty batch. An ack
+  without an event ID sends nothing and returns nil, nil.
+- **Capabilities.** An experimental operation checks that `GET /v1/status` lists its capability
+  (read once, read again when one is missing and after a 501 or 503 answer), and fails with a
+  `*CapabilityUnavailableError` without sending when it does not. An app token without the
+  `status:read` scope cannot read the capabilities: the client then sends experimental
+  operations and the agent decides (`HasCapability` returns the `*PermissionDeniedError` instead
+  of guessing).
+- **Waits.** A call's deadline (`timeout_ms`), a long poll (`wait`, `wait_seconds`) or a state
+  write's `wait_ms` comes on top of the client's timeout.
+- **Room streams.** `OpenRoomStream`, `AcceptRoomStream` (nil when no stream came within
+  `wait_seconds`) and `ConnectRoomPort` switch the connection to the stream's bytes and return a
+  `*RoomStream`, an `io.ReadWriteCloser` with `CloseWrite` (end of stream; keep reading the
+  answer); `StreamID`, `MemberID`, `ChannelID`, `Lane` and `Carrier` describe it.
+- **Downloads.** `ReadInboxObject` (`Range: "bytes=0-1023"`) returns an `*ObjectDownload`, an
+  `io.ReadCloser` with `StatusCode`, `Header` and `Bytes()`.
+- `Request` calls any route with the negotiation headers and returns its JSON as it is;
+  `ConnectWithInvitation` uses a route outside the contract (agent enrollment): neither carries a
+  compatibility promise.
+
+Differences from the Python client (`beam_network_sdk.agent_api`):
+
+- Methods are generated from the contract and take its types: a body is the schema's struct, not
+  a mapping, and query parameters keep the contract's form (`Wait: "30s"`, comma-separated
+  `Rooms`; `SinceTime` formats a `time.Time`). `Publish` takes text and `PublishBytes` bytes;
+  `Whisper` takes the contract's `WhisperRequest`, whose content type is left to the caller.
+- A request is checked for its exclusive fields only: a required field left at its zero value is
+  sent as it is, and the agent answers `invalid_request`.
+- An operation that streams on request has a second method, `<Method>Stream`; a `stream: true` in
+  the body or the query of the plain method is refused.
+- Answers drop the fields added after the contract, and an optional list sent as `null` reads as
+  nil, like an absent one.
+- `OpenRoomStream` and `ConnectRoomPort` answered with a status other than 101 are an error;
+  `AcceptRoomStream` returns nil for its 204.

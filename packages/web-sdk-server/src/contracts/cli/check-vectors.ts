@@ -55,7 +55,10 @@ import { hpkeOpen, hpkeSeal } from "../hpke.js";
 import { mintReceiptGrant, ReceiptConnection, ReceiptError, ReceiptGrantError, receiptSigningInput, receiptWireError, RtcClientMediaTotal, rtcClientMediaBytes, signReceipt, verifyReceipt,
 	verifyReceiptGrant } from "../receipts.js";
 import { playbackTag, requestPlaybackTag, tagMediaPlaylist } from "../signed.js";
-import { topologyIssuePaths } from "../topology.js";
+import { checkRecordObject, encodeSFrameChunk, openRecordIndexPage, openRecordingKey, parseSFrameChunk, RecordIndexError, recordIndexPageSchema,
+	recordingKeyAad, recordingKeyId, recordingKeyPostSchema, recordTimelinePageSchema, sealRecordingKey, sframeRecordingFileSchema,
+	type RecordIndexPage, type SFrameChunkRecord } from "../record.js";
+import { isCpuLadder, ladderEncoderSessions, ladderNeedsEncoder, ladderSchema, topologyIssuePaths } from "../topology.js";
 import * as usage from "../usage.js";
 import { ed25519PublicKey, importEd25519Seed, x25519PublicKey } from "../webcrypto.js";
 import * as wire from "../wire.js";
@@ -115,6 +118,9 @@ const WIRE_SCHEMAS: Record<string, { safeParse(value: unknown): { success: boole
 	hls_receipt_post: wire.hlsReceiptPostSchema,
 	hls_receipt_answer: wire.hlsReceiptAnswerSchema,
 	usage_report_v2_message: usage.mediaUsageReportV2MessageSchema,
+	recording: wire.recordingSchema,
+	create_session_request: wire.createSessionRequestSchema,
+	recording_key_post: recordingKeyPostSchema,
 };
 
 const dir = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "../../vectors");
@@ -242,6 +248,17 @@ function checkTopology(): void {
 		count("topology");
 		const paths = topologyIssuePaths(vector.topology);
 		if (!paths.includes(vector.expect_path)) fail(`topology invalid/${vector.name}: issues at [${paths.join(", ")}], want ${JSON.stringify(vector.expect_path)}`);
+	}
+	for (const vector of file.ladders) {
+		count("topology");
+		const parsed = ladderSchema.safeParse(vector.ladder);
+		if (!parsed.success) {
+			fail(`topology ladder/${vector.name}: ${parsed.error.issues[0]?.message}`);
+			continue;
+		}
+		const got = [ladderNeedsEncoder(parsed.data), isCpuLadder(parsed.data), ladderEncoderSessions(parsed.data)];
+		const want = [vector.needs_encoder, vector.cpu_ladder, vector.encoder_sessions];
+		if (got.some((value, index) => value !== want[index])) fail(`topology ladder/${vector.name}: needs_encoder, cpu_ladder, encoder_sessions ${got.join(", ")}; want ${want.join(", ")}`);
 	}
 }
 
@@ -838,6 +855,105 @@ function checkSums(): void {
 
 checkSums();
 // A truncated or edited copy is reported (after its checksum line above), never a stack trace.
+async function checkRecord(): Promise<void> {
+	const file = load("beam-media-record-v1.json");
+	const equal = (left: Uint8Array, right: Uint8Array) => hex(left) === hex(right);
+	const b64 = (value: string) => decodeB64url(value) ?? new Uint8Array();
+
+	// Recording key, AAD and sealed keys.
+	count("record");
+	const privateKey = fromHex(file.recording_key.private_key);
+	const publicKey = b64(file.recording_key.public_key);
+	const keyId: string = file.recording_key.recording_key_id;
+	if (!equal(await x25519PublicKey(privateKey), publicKey)) fail("record recording_key: public key does not match the private key");
+	if ((await recordingKeyId(publicKey)) !== keyId) fail(`record recording_key: id ${await recordingKeyId(publicKey)}, want ${keyId}`);
+	for (const vector of file.aad) {
+		count("record");
+		const aad = hex(recordingKeyAad(vector.session_id, u64(vector.epoch), vector.recording_key_id));
+		if (aad !== vector.aad) fail(`record aad/${vector.name}: ${aad}`);
+	}
+	for (const vector of file.sealed) {
+		count("record");
+		const epoch = u64(vector.epoch);
+		const baseKey = fromHex(vector.base_key);
+		const sealed = await sealRecordingKey(publicKey, vector.session_id, epoch, baseKey, fromHex(vector.ephemeral));
+		if (b64url(sealed.enc) !== vector.enc || b64url(sealed.ciphertext) !== vector.ciphertext) fail(`record sealed/${vector.name}: sealing differs`);
+		const opened = await openRecordingKey(privateKey, vector.session_id, epoch, keyId, b64(vector.enc), b64(vector.ciphertext));
+		if (!opened || !equal(opened, baseKey)) fail(`record sealed/${vector.name}: does not open to base_key`);
+		const post = recordingKeyPostSchema.safeParse({ session_id: vector.session_id, epoch: Number(epoch), recording_key_id: keyId, enc: vector.enc,
+			ciphertext: vector.ciphertext });
+		if (!post.success) fail(`record sealed/${vector.name}: the post body is refused`);
+	}
+	if (!file.open_failures?.length) fail("record open_failures: no vectors");
+	for (const vector of file.open_failures ?? []) {
+		count("record");
+		const opened = await openRecordingKey(privateKey, vector.session_id, u64(vector.epoch), keyId, b64(vector.enc), b64(vector.ciphertext));
+		if (opened) fail(`record open_failures/${vector.name}: opens`);
+	}
+
+	// Chunks.
+	for (const vector of file.chunks.valid) {
+		count("record");
+		const bytes = fromHex(vector.chunk);
+		const records = parseSFrameChunk(bytes);
+		const expected: SFrameChunkRecord[] = vector.records.map((record: Json) => ({ at_us: u64(record.at_us), rtp_timestamp: record.rtp_timestamp,
+			layer: record.layer, flags: record.flags, frame: fromHex(record.frame) }));
+		if (!records || records.length !== expected.length) {
+			fail(`record chunks valid/${vector.name}: ${records?.length ?? "no"} records, want ${expected.length}`);
+			continue;
+		}
+		records.forEach((got, index) => {
+			const want = expected[index]!;
+			if (got.at_us !== want.at_us || got.rtp_timestamp !== want.rtp_timestamp || got.layer !== want.layer || got.flags !== want.flags ||
+				!equal(got.frame, want.frame)) fail(`record chunks valid/${vector.name}: record ${index} differs`);
+		});
+		if (hex(encodeSFrameChunk(expected)) !== vector.chunk) fail(`record chunks valid/${vector.name}: encoding differs`);
+	}
+	for (const vector of file.chunks.invalid) {
+		count("record");
+		if (parseSFrameChunk(fromHex(vector.chunk))) fail(`record chunks invalid/${vector.name}: parses`);
+	}
+
+	// Timeline pages, index pages and recording.json.
+	for (const [name, schema] of [["timeline", recordTimelinePageSchema], ["index", recordIndexPageSchema], ["recording_file", sframeRecordingFileSchema]] as const) {
+		for (const vector of file[name].valid) {
+			count("record");
+			const parsed = schema.safeParse(vector.document);
+			if (!parsed.success) fail(`record ${name} valid/${vector.name}: ${parsed.error.issues.map((issue) => issue.path.join(".")).join(", ")}`);
+		}
+		for (const vector of file[name].invalid) {
+			count("record");
+			const parsed = schema.safeParse(vector.document);
+			const paths = parsed.success ? [] : parsed.error.issues.map((issue) => issue.path.join("."));
+			if (!paths.includes(vector.expect_path)) fail(`record ${name} invalid/${vector.name}: issues at [${paths.join(", ")}], want ${vector.expect_path}`);
+		}
+	}
+
+	// Signed index pages and the objects they list.
+	let verified: RecordIndexPage | undefined;
+	for (const vector of file.index_envelopes) {
+		count("record");
+		let got = "ok";
+		try {
+			const page = await openRecordIndexPage(vector.envelope, { recording_id: vector.recording_id, session_id: vector.session_id,
+				node_id: vector.node_id, public_key: b64(vector.public_key), generation: vector.generation });
+			verified ??= page;
+		} catch (error) {
+			got = error instanceof RecordIndexError ? error.code : String(error);
+		}
+		if (got !== vector.expect) fail(`record index_envelopes/${vector.name}: got ${got}, want ${vector.expect}`);
+	}
+	if (!verified) {
+		fail("record object_checks: no index envelope opens");
+		return;
+	}
+	for (const vector of file.object_checks) {
+		count("record");
+		const got = await checkRecordObject(verified, vector.uri, fromHex(vector.body));
+		if (got !== vector.expect) fail(`record object_checks/${vector.name}: got ${got}, want ${vector.expect}`);
+	}
+}
+
 async function run(name: string, check: () => void | Promise<void>): Promise<void> {
 	try {
 		await check();
@@ -860,6 +976,7 @@ await run("media-usage-definitions-v1.json", checkUsageDefinitions);
 await run("beam-media-receipt-v1.json", checkReceipts);
 await run("beam-media-proof-v1.json", checkProofs);
 await run("media-playback-tag-v1.json", checkPlaybackTags);
+await run("beam-media-record-v1.json", checkRecord);
 
 const summary = Object.keys(counts).sort().map((name) => `${counts[name]} ${name}`).join(", ");
 for (const failure of failures) console.error(`FAIL ${failure}`);

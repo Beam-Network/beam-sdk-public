@@ -208,7 +208,7 @@ WEBHOOK_DATA: dict[str, Check] = {
         {
             "session_id": string,
             "ended_at": string,
-            "reason": one_of("deleted", "idle", "project_deleted"),
+            "reason": one_of("deleted", "idle", "project_deleted", "credits_exhausted"),
         }
     ),
     "participant.joined": obj(
@@ -267,4 +267,5 @@ WEBHOOK_DATA: dict[str, Check] = {
         {"session_id": string, "recording_id": string, "duration_ms": integer, "bytes": integer}
     ),
     "recording.failed": obj({"session_id": string, "recording_id": string, "reason": string}),
+    "recording.deleted": obj({"session_id": string, "recording_id": string}),
 }

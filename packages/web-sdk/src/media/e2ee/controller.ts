@@ -13,6 +13,7 @@ import type { KeyProvider, KeyRequest } from "./keys.js";
 import { documentKeys } from "./keys.js";
 import { TRACK_NUMBERS } from "./protocol.js";
 import type { FromWorkerMessage, KeysMessage, TransformOptions } from "./protocol.js";
+import type { E2eeRecordingOptions, RecordingKeySealer } from "./recording-keys.js";
 
 export type E2eeMode = "script-transform" | "insertable-streams";
 
@@ -42,6 +43,12 @@ export interface E2eeOptions {
    * Content Security Policy.
    */
   workerUrl?: string;
+  /**
+   * A recorded session (S85): the recording key this publisher may seal its key epochs to, pinned (`expectedKey`) or
+   * approved (`approve`). Without it, no key epoch is sealed to the key a join offers
+   * (`e2ee.recording_key_refused`, reason `not_configured`).
+   */
+  recording?: E2eeRecordingOptions;
 }
 
 const REFETCH_DEBOUNCE_MS = 250;
@@ -63,6 +70,7 @@ export class E2eeController {
   #customTracks = 0;
   #closed = false;
   #fetching: Promise<void> | undefined;
+  #sealer: RecordingKeySealer | undefined;
 
   constructor(deps: {
     options: E2eeOptions;
@@ -70,6 +78,11 @@ export class E2eeController {
     tokens: MediaTokenSource;
     logger: Logger;
     onErrors: (errors: Record<string, number>) => void;
+    /**
+     * A publisher of a recorded session (its join carried a `recording_key` the app pinned or approved): seals every
+     * epoch it installs (S85). Made only by the session, after `RecordingKeyGate` allowed the key.
+     */
+    sealer?: RecordingKeySealer;
   }) {
     const mode = e2eeSupport();
     if (!mode) {
@@ -84,6 +97,7 @@ export class E2eeController {
     this.#tokens = deps.tokens;
     this.#logger = deps.logger.child("e2ee");
     this.#onErrors = deps.onErrors;
+    this.#sealer = deps.sealer;
     if (deps.options.workerUrl) {
       this.#worker = new Worker(deps.options.workerUrl, { name: "beam-sframe" });
     } else {
@@ -104,6 +118,26 @@ export class E2eeController {
   /** The current epoch, or null before the first document. */
   get epoch(): number | null {
     return this.#epoch;
+  }
+
+  /** True once this controller seals the epochs it installs to a recording key (S85). */
+  get sealing(): boolean {
+    return this.#sealer !== undefined;
+  }
+
+  /**
+   * Starts sealing for a participant that became a publisher of a recorded session after it started (a stage
+   * listener promoted to speak: its new join carries `recording_key`), once `RecordingKeyGate` allowed the key. Base
+   * keys live in the worker only, so it fetches a key document again: every epoch that document installs is sealed,
+   * as at start.
+   */
+  async startSealing(sealer: RecordingKeySealer): Promise<void> {
+    if (this.#closed || this.#sealer) {
+      sealer.close();
+      return;
+    }
+    this.#sealer = sealer;
+    await this.#fetch("refresh");
   }
 
   /** Fetches the first key document; frames are neither sent nor played before it. */
@@ -137,6 +171,7 @@ export class E2eeController {
     if (this.#refreshTimer !== undefined) clearTimeout(this.#refreshTimer);
     if (this.#refetchTimer !== undefined) clearTimeout(this.#refetchTimer);
     this.#unsubscribe?.();
+    this.#sealer?.close();
     this.#worker.postMessage({ type: "close" });
     this.#worker.terminate();
     if (this.#blobUrl) URL.revokeObjectURL(this.#blobUrl);
@@ -194,14 +229,17 @@ export class E2eeController {
             received: document.current_epoch,
           });
         } else {
+          const keys = documentKeys(document);
           const message: KeysMessage = {
             type: "keys",
             sessionId: this.#sessionId,
             senderIndex: document.sender_index,
             senderSlot: document.sender_slot,
             currentEpoch: document.current_epoch,
-            keys: documentKeys(document),
+            keys,
           };
+          // A recorded session: each installed epoch is sealed to the recording key once (9.14).
+          for (const key of keys) this.#sealer?.seal(key.epoch, key.baseKey);
           this.#worker.postMessage(message);
           if (this.#epoch !== document.current_epoch) {
             this.#logger.debug("key epoch installed", { epoch: document.current_epoch });

@@ -13,6 +13,10 @@
  *   signed manifest before hls.js sees a byte, and fetch a tampered object
  *   again from another edge (section 11.3).
  *
+ * A recording played with an intro or an outro (`clips.ts`) gets each media
+ * playlist composed with the app's clips after the verifier indexed Beam's own;
+ * the clips' objects are the app's and go straight to their URLs.
+ *
  * Deadlines come from hls.js's load policy, checked for non-finite numbers,
  * except for LL-HLS blocking playlist reloads: those wait up to the edge's hold
  * limit (3 × the target duration, section 12) plus a margin (`timeouts.ts`).
@@ -24,6 +28,7 @@ import { PLAYBACK_QUERY_PARAMETER, PLAYBACK_TAG_QUERY_PARAMETER } from "../media
 import { BeamMediaError, isMediaError, mediaErrorFromResponse } from "../media/errors.js";
 import type { MediaTokenSource } from "../media/token.js";
 import type { EdgeSet } from "./edges.js";
+import type { ClipTimeline } from "./clips.js";
 import type { HlsLoader, HlsLoaderCallbacks, HlsLoaderConfiguration, HlsLoaderContext, HlsLoaderStats } from "./hls.js";
 import { newStats } from "./hls.js";
 import { MANIFEST_WRONG_WINDOW } from "./integrity.js";
@@ -45,6 +50,8 @@ export interface LoaderRuntime {
   /** The playback tag of the latest media playlist (section 12.4); null: its node tags nothing. */
   tag: { value: string | null };
   receipts: HlsReceipts;
+  /** The app's intro and outro around a recording, or null. */
+  clips: ClipTimeline | null;
   /** Re-joins the directory (new edges, new manifest keys). Resolves false when it could not. */
   rejoin(reason: string): Promise<boolean>;
   /** Fetches the multivariant playlist again with a fresh token to renew the credential. */
@@ -242,7 +249,11 @@ export function createBeamLoader(runtime: LoaderRuntime): new (config: unknown) 
         config,
         blocking ? runtime.holds.blockingTimeoutMs(renditionOf(context.url)) : undefined,
       );
-      if (context.url.startsWith("data:") || (kind === "other" && !HLS_PATH.test(new URL(context.url).pathname))) {
+      if (
+        context.url.startsWith("data:") ||
+        runtime.clips?.owns(context.url) ||
+        (kind === "other" && !HLS_PATH.test(new URL(context.url).pathname))
+      ) {
         return this.#plain(context, deadlines);
       }
       let rejoined = false;
@@ -330,22 +341,26 @@ export function createBeamLoader(runtime: LoaderRuntime): new (config: unknown) 
             return;
           }
           const text = new TextDecoder().decode(fetched.body);
+          let served = text;
           if (kind === "master") {
             const credential = credentialOf(text);
             if (credential) runtime.credential.value = credential;
+            runtime.clips?.noteMaster(text);
             meter?.opened();
             runtime.onMasterLoaded();
           } else if (kind === "playlist") {
-            // Which init each segment uses (live) and the page of each object (VOD), for the verifier.
+            // Which init each segment uses (live) and the page of each object (VOD), for the verifier:
+            // Beam's own playlist, never the one composed with the app's clips.
             const rendition = renditionOf(responseUrl);
             runtime.tag.value = playbackTagOf(text);
             runtime.receipts.playlist(url, targetDurationOf(text));
             if (rendition) {
               runtime.verifier.notePlaylist(rendition, text);
               runtime.holds.note(rendition, text);
+              if (runtime.clips) served = runtime.clips.compose(rendition, text);
             }
           }
-          this.#succeed(responseUrl, context.responseType === "arraybuffer" ? fetched.body : text, fetched.status);
+          this.#succeed(responseUrl, context.responseType === "arraybuffer" ? fetched.body : served, fetched.status);
           return;
         }
 

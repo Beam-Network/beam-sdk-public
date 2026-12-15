@@ -7,23 +7,36 @@ RTMP stream, through FFmpeg (PyAV), with seek and pause. Every source gives floa
 
 Decoding runs on a thread with a bounded buffer (``buffer_s``), so a slow network never blocks
 the bot's 20 ms output clock: a starved live source plays silence until data arrives.
+
+HTTPS and RTMPS certificates are checked against ``ca_file()``: PyAV's wheels bundle a GnuTLS
+that looks for the system's CA bundle only where Red Hat keeps it, so FFmpeg gets one. FFmpeg's
+HLS reader does not hand that option on to segments: the kit fetches an HLS playlist, its
+segments and its keys itself (``_HlsFetch``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import ipaddress
 import logging
 import os
 import queue
+import re
+import ssl
 import threading
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import av
+import certifi
+import httpx
 import numpy as np
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from beam_network_sdk.media.bot._pcm import OUTPUT_RATE, Frames, silence
 
@@ -40,6 +53,7 @@ __all__ = [
     "LocationRefused",
     "MediaSource",
     "ToneSource",
+    "ca_file",
     "detect_source_kind",
     "is_live_location",
     "private_address",
@@ -53,6 +67,14 @@ PROTOCOLS = {
     SOURCE_HLS: "http,https,tcp,tls,crypto,hls",
     SOURCE_RTMP: "rtmp,rtmps,tcp,tls",
 }
+#: The most bytes the kit fetches for one HLS playlist, segment or key.
+HLS_FETCH_MAX = 64 * 1024 * 1024
+
+
+def ca_file() -> str:
+    """The CA bundle HTTPS and RTMPS sources are checked against: ``SSL_CERT_FILE`` when set,
+    else certifi's."""
+    return os.environ.get("SSL_CERT_FILE") or certifi.where()
 
 
 def detect_source_kind(location: str) -> str:
@@ -133,9 +155,10 @@ class LocationPolicy:
       the root are refused.
 
     Commands from the customer's backend go through a policy; code in the bot itself may use
-    ``TRUSTED`` (any file or URL FFmpeg opens, still limited to its kind's protocols). FFmpeg
-    resolves the host again when it opens the URL; a resolver answering differently then
-    (DNS rebinding) is not covered: use ``allow_hosts`` for strict setups."""
+    ``TRUSTED`` (any file or URL FFmpeg opens, still limited to its kind's protocols). The host
+    is resolved again when the source opens the URL; a resolver answering differently then
+    (DNS rebinding), redirects and an HLS playlist's segment hosts are not checked: use
+    ``allow_hosts`` for strict setups."""
 
     allow_remote: bool = True
     file_root: str | None = None
@@ -277,13 +300,78 @@ class ToneSource(ArraySource):
         super().__init__(wave)
 
 
+#: A URI in an HLS playlist: a line that is not a tag, or a tag's ``URI="…"`` attribute.
+_PLAYLIST_URI = re.compile(r'^(?!#)(\S.*)$|URI="([^"]*)"', re.MULTILINE)
+
+
+class _HlsFetch:
+    """PyAV's ``io_open`` for an HLS source: fetches the playlist, its segments and its keys
+    with httpx, checking certificates against ``ca_file``, up to ``HLS_FETCH_MAX`` bytes each.
+
+    With a custom ``io_open`` FFmpeg's ``protocol_whitelist`` no longer applies, so any scheme
+    but http(s) is refused here. An AES-128 segment comes as ``crypto+<url>`` with the ``key``
+    and ``iv`` FFmpeg passes (hex), and is decrypted. FFmpeg cannot see a redirect through a
+    custom open, so a playlist's relative URIs are made absolute against the URL it came from."""
+
+    def __init__(self, ca_file: str, timeout_s: float) -> None:
+        self._client = httpx.Client(
+            verify=ssl.create_default_context(cafile=ca_file),
+            follow_redirects=True,
+            timeout=timeout_s,
+        )
+
+    def __enter__(self) -> _HlsFetch:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._client.close()
+
+    def __call__(self, url: str, flags: int, options: dict[str, str]) -> io.BytesIO:
+        crypto = url.startswith(("crypto+", "crypto:"))
+        target = url[len("crypto+") :] if crypto else url
+        if urlsplit(target).scheme not in ("http", "https"):
+            raise PermissionError(f"an HLS source opens http(s) URLs only, not {url!r}")
+        body = bytearray()
+        with self._client.stream("GET", target) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > HLS_FETCH_MAX:
+                    raise OSError(f"{target} is larger than {HLS_FETCH_MAX} bytes")
+            final = str(response.url)
+        if crypto:
+            decryptor = Cipher(
+                algorithms.AES(bytes.fromhex(options["key"])),
+                modes.CBC(bytes.fromhex(options["iv"])),
+            ).decryptor()
+            unpadder = padding.PKCS7(128).unpadder()
+            plain = decryptor.update(bytes(body)) + decryptor.finalize()
+            return io.BytesIO(unpadder.update(plain) + unpadder.finalize())
+        if body.startswith(b"#EXTM3U"):
+            return io.BytesIO(_absolute_uris(body.decode("utf-8"), final).encode("utf-8"))
+        return io.BytesIO(bytes(body))
+
+
+def _absolute_uris(playlist: str, base: str) -> str:
+    def absolute(match: re.Match[str]) -> str:
+        line: str | None = match.group(1)
+        if line is not None:
+            return urljoin(base, line.strip())
+        uri: str = match.group(2)
+        return f'URI="{urljoin(base, uri)}"'
+
+    return _PLAYLIST_URI.sub(absolute, playlist)
+
+
 class MediaSource:
     """Decodes ``location`` (a file path, an http(s) URL, an HLS playlist or an rtmp(s) URL) to
     48 kHz stereo on a background thread.
 
     ``policy`` (default ``TRUSTED``) checks the location; FFmpeg is limited to the protocols
-    of its kind (``protocol_whitelist``). ``start_s`` seeks before playing; ``loop`` restarts a
-    finite source at its end; ``options`` go to FFmpeg's demuxer and protocols."""
+    of its kind (``protocol_whitelist``), and an HLS source's playlist, segments and keys come
+    through the kit's own fetch (http(s) only). ``start_s`` seeks before playing; ``loop``
+    restarts a finite source at its end; ``options`` go to FFmpeg's demuxer and protocols
+    (``ca_file`` defaults to ``ca_file()``)."""
 
     def __init__(
         self,
@@ -309,6 +397,11 @@ class MediaSource:
             self._options.setdefault("reconnect_streamed", "1")
         if self.kind != SOURCE_FILE:
             self._options.setdefault("rw_timeout", "15000000")
+            self._options.setdefault("ca_file", ca_file())
+        if self.kind == SOURCE_HLS:
+            # The kit's fetch keeps its own connections. FFmpeg's keep-alive would reuse an HTTP
+            # context that a custom open does not have (the FFmpeg 8.0 of PyAV 18 aborts on it).
+            self._options["http_persistent"] = "0"
         # Items are (generation, frames or None for the end); a seek starts a new generation.
         self._chunks: queue.Queue[tuple[int, Frames | None]] = queue.Queue(
             maxsize=max(2, int(buffer_s * 50))
@@ -444,10 +537,19 @@ class MediaSource:
                 continue
         return False
 
+    def _open(self, stack: contextlib.ExitStack[Any]) -> Any:
+        io_open = None
+        if self.kind == SOURCE_HLS:
+            timeout_s = int(self._options["rw_timeout"]) / 1_000_000
+            io_open = stack.enter_context(_HlsFetch(self._options["ca_file"], timeout_s))
+        return stack.enter_context(
+            av.open(self.location, options=self._options, timeout=15.0, io_open=io_open)
+        )
+
     def _decode_once(self) -> bool:
         """Decode from the pending seek to the end (True), or until a seek or stop (False)."""
-        container: Any = av.open(self.location, options=self._options, timeout=15.0)
-        try:
+        with contextlib.ExitStack() as stack:
+            container = self._open(stack)
             stream = container.streams.audio[0]
             if stream.duration is not None and stream.time_base is not None:
                 self.duration_s = float(stream.duration * stream.time_base)
@@ -471,5 +573,3 @@ class MediaSource:
                 array = np.frombuffer(out.planes[0], dtype=np.float32)
                 self._put(array[: out.samples * 2].reshape(-1, 2).copy(), generation)
             return True
-        finally:
-            container.close()

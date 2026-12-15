@@ -1,6 +1,6 @@
 {
     "name": "@beam-network/sdk",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "description": "TypeScript SDK for BEAM transfer creation and management.",
     "type": "module",
     "license": "MIT",
@@ -11,6 +11,10 @@
         ".": {
             "types": "./dist/index.d.ts",
             "import": "./dist/index.js"
+        },
+        "./rooms": {
+            "types": "./dist/rooms/index.d.ts",
+            "import": "./dist/rooms/index.js"
         }
     },
     "files": [
@@ -21,7 +25,8 @@
         "build": "tsc -p tsconfig.json",
         "test": "tsc -p tsconfig.json --noEmit && npm run test:functional",
         "test:functional": "npm run build && node --test test/*.test.mjs",
-        "lint": "tsc -p tsconfig.json --noEmit"
+        "lint": "tsc -p tsconfig.json --noEmit && node scripts/agent-api-codegen.mjs --check",
+        "generate:agent-api": "node scripts/agent-api-codegen.mjs"
     },
     "publishConfig": {
         "access": "public"
